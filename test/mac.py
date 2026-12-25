@@ -123,7 +123,7 @@ def foreign_drive():
                 seen = terminal.finish()
                 assert terminal.status == status and text in seen, seen
                 return seen
-            assert "1 companion files" in compare(0, "SAME. All 1 files")
+            compare(3, "possible metadata companion missing")
             attribute(new / "Trips/caf\u00e9.txt", "red")
             compare(3, "different tags or attributes: ")
         finally:

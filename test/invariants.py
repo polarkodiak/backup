@@ -37,6 +37,7 @@ class Backup(unittest.TestCase):
                                         total_bytes_processed=1, data_added=1), {})
         box.snapshots.side_effect = [rows(*group) for group in listings]
         box.visible.return_value = checked
+        box.confirm.return_value = None
         with patch.object(b, "proven_state", return_value=state), patch.object(b, "load", return_value=state), \
              patch.object(b, "save"), \
              patch.object(b, "inspect_volume", return_value="drive"), patch.object(b, "stay_awake"), \
@@ -128,7 +129,7 @@ class Connection(unittest.TestCase):
 
     def test_unreadable_keys(self):
         """A folder that hides SSH keys is not mistaken for one without any."""
-        for status, expected in ((3, []), (1, None)):
+        for status, expected in ((3, None), (1, None)):
             with patch.object(b.Box, "listing", side_effect=subprocess.CalledProcessError(status, ["rclone"])):
                 self.assertEqual(b.Box({}, "").login_keys(), expected)
 
@@ -143,6 +144,54 @@ class Connection(unittest.TestCase):
                     b.check_tools()
                 else:
                     self.assertRaises(b.Stop, b.check_tools)
+
+
+class ReleaseSafety(unittest.TestCase):
+    def test_clipboard_failure(self):
+        with patch.object(b.subprocess, "run", return_value=Mock(returncode=1)), \
+                contextlib.redirect_stderr(io.StringIO()) as log:
+            b.clear_clipboard()
+        self.assertIn("could not clear", log.getvalue())
+
+    def test_sidecars_and_hidden_directories(self):
+        with b.tempfile.TemporaryDirectory() as folder:
+            a, z = Path(folder) / "a", Path(folder) / "z"
+            a.mkdir()
+            z.mkdir()
+            (a / ".DS_Store").mkdir()
+            (a / ".DS_Store/document").write_text("kept")
+            (a / "._text").write_text("not metadata")
+            for target in (a, z):
+                (target / "text").write_text("data")
+            done = dict(files=0, bytes=0, next=1e20, skipped=0, foreign=True)
+            self.assertEqual({path.name for _, path in b.differences(a, z, done)}, {".DS_Store", "._text"})
+
+    def test_physical_disks(self):
+        tree = dict(Containers=[dict(Volumes=[dict(DeviceIdentifier="disk6s1")],
+                                    PhysicalStores=[dict(DeviceIdentifier="disk5s2")])])
+        info = [dict(DeviceIdentifier="disk6s1"), dict(ParentWholeDisk="disk5"), dict(VirtualOrPhysical="Physical")]
+        with patch.object(b, "describe_volume", side_effect=info), \
+                patch.object(b.subprocess, "check_output", return_value=b.plistlib.dumps(tree)):
+            self.assertEqual(b.physical_disks("/Volumes/Test"), {"disk5"})
+
+    def test_records_drive_change(self):
+        with b.tempfile.TemporaryDirectory() as folder, patch.object(b, "ROOT", Path(folder)), \
+                patch.object(b, "needed_state", return_value={"uuid": "original"}), \
+                patch.object(b, "ask_volume", return_value=(Path(folder), "expected")), \
+                patch.object(b, "ask_digest", return_value=b.digest(b"records")), \
+                patch.object(b, "inspect_volume", side_effect=["expected", "different"]), quiet() as out:
+            (Path(folder) / "state.json").write_bytes(b"records")
+            with self.assertRaises(b.Stop):
+                b.save_records()
+            self.assertNotIn("INVENTORY SAVED", out.getvalue())
+
+    def test_evidence(self):
+        drive = dict(A, status_id="d"*64)
+        state = dict(format=2, snapshots=[b.entry(drive)])
+        b.exact_history(state, rows(drive))
+        for altered in (dict(drive, unread=None), dict(drive, status_id="e"*64), dict(drive, conflict=True)):
+            with self.assertRaises(b.Stop):
+                b.exact_history(state, rows(altered))
 
 
 if __name__ == "__main__":
