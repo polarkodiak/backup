@@ -8,6 +8,7 @@ Print this page and keep it with Sheet 2. It refers to the sheets, passwords and
 | The drive is broken or lost | [Replace the drive](#replace-the-drive) |
 | The Mac is broken, lost or stolen | [Use a new Mac](#use-a-new-mac) |
 | The backup at Hetzner was deleted or damaged | [Restore from Hetzner's snapshots](#restore-from-hetzners-snapshots) |
+| You saved an inventory and want proof that no backup is missing | [Verified recovery](#verified-recovery) |
 | A password may be known to someone else | [Change passwords](#change-passwords) |
 | boxbackup shows a message | [When something goes wrong](#when-something-goes-wrong) |
 
@@ -42,18 +43,38 @@ A restore always goes into a new folder. It never changes existing files or the 
 
 ## Use a new Mac
 
-You need Sheet 1 and Sheet 2. Nothing from the old Mac is needed.
+You need Sheet 1 and Sheet 2. Nothing from the old Mac is needed. If you saved your inventory, step 4 can also prove that no backup is missing.
 
 1. If the old Mac was stolen, first [change the Access and Main passwords](#change-passwords).
-2. Do [step 1](README.md#step-1-secure-the-mac) and [step 2](README.md#step-2-install-boxbackup) of the guide. Don't make new passwords and **don't run `boxbackup start`**. If you can't reach GitHub, use the copy of the `boxbackup-main` folder on `Second Copy`.
+2. Do [step 1](README.md#step-1-secure-the-mac) and [step 2](README.md#step-2-install-boxbackup) of the guide. Don't make new passwords and **don't run `boxbackup start`**. If you can't reach GitHub, use the copy of the `backup-main` folder on `Second Copy`.
 3. To get files back, follow [Restore files](#restore-files). It works at once.
-4. To continue backing up from this Mac, connect the drive and run:
+4. To continue backing up from this Mac, choose one:
+   - **With a saved inventory:** follow [Verified recovery](#verified-recovery) and type `ADOPT` at the end.
+   - **Without one:** connect the drive and run the command below. Compare the last backup it lists with your paper record. Type `MATCHES` only if it is the same. If your record is newer, backups are missing. Go to [Backups are missing](#backups-are-missing).
 
    ```sh
    boxbackup reconnect
    ```
 
-   Compare the last backup it lists with your paper record. Type `MATCHES` only if it is the same. If your record is newer, backups are missing. Go to [Backups are missing](#backups-are-missing).
+## Verified recovery
+
+This restores files and proves that the list of backups at Hetzner is exactly the one you saved. You need the copy of `state.json` and the `Inventory SHA-256` value saved at the same time ([Save your inventory](README.md#save-your-inventory)).
+
+1. Connect the drive with the copy of `state.json`, and an encrypted drive to restore to.
+2. In Finder, select the copy of `state.json` and press **Option-Command-C**. Then run:
+
+   ```sh
+   boxbackup recover
+   ```
+
+3. At `Path of your saved state.json`, press **Command-V** and Return. Then enter the saved value.
+4. Type the passwords. boxbackup compares the list of backups. After `Every backup in the inventory is there, and no others`, the rest is the same as in [Restore files](#restore-files).
+5. If this Mac has no records yet, open the restored files, then answer the last question. Type `ADOPT` to continue the backup on this Mac, or press Return to change nothing.
+
+If it says `This inventory does not match what is at Hetzner`, look at the list above that message:
+
+- **Backups with no record:** a newer backup was made after you saved this copy. Use a newer copy. Without one, use `boxbackup restore` for files and `boxbackup reconnect` to continue.
+- **Backups that are gone:** go to [Backups are missing](#backups-are-missing).
 
 ## Restore from Hetzner's snapshots
 
@@ -102,7 +123,7 @@ Use this after an attack, after damage, or when Crypt, Salt or Restic is no long
    ```
 
 2. Follow the guide from [step 3](README.md#step-3-make-the-passwords): new passwords, new sheets and a **second, new Storage Box**. Label the old sheets `OLD` and keep them.
-3. When step 8 is done, you can delete the old Storage Box in Hetzner Console. That can't be undone. Destroy the old sheets only after that.
+3. Keep the old Storage Box and the old sheets for as long as you may need older versions of your files. The new backup starts with today's files only. To get files from the old box, run `boxbackup rescue` with the old main username and the old sheets. It works as long as the old box has Hetzner snapshots, so keep a manual one there.
 
 ## The Storage Box is getting full
 
@@ -110,7 +131,7 @@ Above 75%, open the Storage Box in Hetzner Console, choose **Rescale** and pick 
 
 ## When something goes wrong
 
-First run the same command again. An interruption never harms what is already stored.
+First run the same command again, unless the message says `DANGER` or that backups are missing. An interruption never harms what is already stored.
 
 | Message | What to do |
 | --- | --- |
@@ -128,6 +149,18 @@ First run the same command again. An interruption never harms what is already st
 | `disk quota exceeded` | See [The Storage Box is getting full](#the-storage-box-is-getting-full). |
 | `API rate limit exceeded` | GitHub limits how often one internet connection can ask for updates. Wait an hour, then run the update again. |
 | `Setup was interrupted` | Run `boxbackup start` again. |
+| `What setup created at Hetzner is gone` | See [Start a new backup](#start-a-new-backup). You can keep the same Storage Box, but create a new sub-account with a new, empty directory. |
+| `That is not the SHA-256 of this inventory` | See [Inventory does not match](#inventory-does-not-match). |
+| `This inventory does not match what is at Hetzner` | See [Verified recovery](#verified-recovery). |
+| `Other backups appeared or disappeared` | Another Mac may have made a backup at the same time. Your own is stored and recorded. Run `boxbackup list`. If it shows a warning, see [Backups are missing](#backups-are-missing). |
+| `Some of these are not backups of your drive` | See [Unknown backups](#unknown-backups). |
+| `These backups were made from` | The drive needs the same name as before. In Finder, rename it, eject it and connect it again. |
+| `The newest backup is or may be missing some files` | Run the command again and type a backup number from the list instead of pressing Return. |
+| `The drive changed` or `The drive to restore to changed` | The drive was unplugged or replaced while boxbackup was working. Connect the right one and run the command again. |
+| `This backup holds no files` | Open the drive in Finder. If your files are gone, don't erase anything. [Restore files](#restore-files) from an earlier backup number. |
+| `Your home folder is not on this Mac` | Restore to an encrypted external drive instead of `THIS MAC`. |
+| `this Mac reported a problem` | Read the text after `Details`. For `No space left on device`, make space on the Mac's own disk. For `Operation not permitted`, see that row above. |
+| `something unexpected happened` | Update as in [Update the tools](README.md#update-the-tools) and run the command again. Nothing already stored was lost. |
 | `already running in another window` | Wait for the other window to finish. |
 
 ### Server identity
@@ -151,9 +184,20 @@ Backups that existed are gone, or your paper record is newer than the newest bac
 
 ### Unknown backups
 
-Hetzner holds a backup that this Mac has no record of. Look at the date and time. If you made a backup then that was interrupted at the end, or made it on another Mac, run the command again and type `MINE`.
+Hetzner holds a backup that this Mac has no record of. Look at the date and time.
 
-If you didn't, someone else has the Access, Crypt, Salt and Restic passwords. Your own older backups are still there. Follow the steps in [Backups are missing](#backups-are-missing), then [start a new backup](#start-a-new-backup).
+- **You made it**, on another Mac or in a backup that was interrupted at the very end: run `boxbackup backup` again and type `MINE`. `boxbackup list` then shows that older one as `may be INCOMPLETE`, because this Mac can't know whether every file could be read. The new backup holds everything.
+- **You didn't:** someone else has the Access, Crypt, Salt and Restic passwords, or put back an old one. Your own older backups are still there. Follow the steps in [Backups are missing](#backups-are-missing), then [start a new backup](#start-a-new-backup).
+
+If the message is `Some of these are not backups of your drive`, boxbackup didn't make them from this drive. Treat them as made by someone else.
+
+### Inventory does not match
+
+The value you entered doesn't belong to the records it was compared with.
+
+1. Compare it with the last value you saved. Setup, every backup and every full check make a new one. For `boxbackup recover`, use the value you saved together with that copy of `state.json`.
+2. If the last backup or check was interrupted, you may not have saved its value. Run `boxbackup list`. If it shows no warning, and nothing newer than your paper record except that interrupted backup, run `boxbackup backup` without `--verify-inventory` and save the last value it shows.
+3. If nothing explains the difference, something else changed the records on this Mac. Go to [Backups are missing](#backups-are-missing).
 
 ### Files could not be read
 
@@ -168,7 +212,7 @@ The backup was saved, but without the files listed. The full list is in `~/.boxb
 
 Something stored at Hetzner is no longer what your Mac sent, or is missing.
 
-1. Run `boxbackup check` again. If it passes, the connection was the cause.
+1. Run `boxbackup check` again. It continues with the part that failed. If it now reaches `FULL CHECK COMPLETE`, the connection was the cause.
 2. If it fails again, don't delete anything. Your drive and `Second Copy` still have your files.
 3. If you need files from the backup, run `boxbackup restore`. It restores everything that isn't damaged and lists the rest. It can try each damaged piece for 15 minutes before it continues. For the rest, [restore from Hetzner's snapshots](#restore-from-hetzners-snapshots).
 4. [Start a new backup](#start-a-new-backup).
@@ -201,11 +245,12 @@ Your backup uses standard formats. It can be opened with only [restic](https://r
    ```zsh
    export PATH="/Library/BoxBackup/tools:$PATH" RCLONE_CONFIG=/dev/null
    read -r "LOGIN?Sub-account username: "
-   ssh-keyscan -p 23 -t ed25519 "$LOGIN.your-storagebox.de" > ~/hetzner-key
-   ssh-keygen -lf ~/hetzner-key
+   KEYFILE=$(mktemp)
+   ssh-keyscan -p 23 -t ed25519 "$LOGIN.your-storagebox.de" > "$KEYFILE"
+   ssh-keygen -lf "$KEYFILE"
    ```
 
-   **Continue only if** the answer contains exactly `SHA256:XqONwb1S0zuj5A1CDxpOSuD2hnAArV1A3wKY7Z3sdgM`.
+   **Continue only if** the answer shows exactly one ED25519 key with fingerprint `SHA256:XqONwb1S0zuj5A1CDxpOSuD2hnAArV1A3wKY7Z3sdgM`.
 
 3. Paste this whole block. Type each password exactly as written on paper, with its capital letter and all hyphens.
 
@@ -213,7 +258,7 @@ Your backup uses standard formats. It can be opened with only [restic](https://r
    ask() { local p; read -rs "p?$1 password: "; print >&2; print -rn -- "$p" | rclone obscure -; }
    export RCLONE_CONFIG_HETZNER_TYPE=sftp RCLONE_CONFIG_HETZNER_PORT=23
    export RCLONE_CONFIG_HETZNER_HOST="$LOGIN.your-storagebox.de" RCLONE_CONFIG_HETZNER_USER="$LOGIN"
-   export RCLONE_CONFIG_HETZNER_KNOWN_HOSTS_FILE="$HOME/hetzner-key" RCLONE_CONFIG_HETZNER_SHELL_TYPE=none
+   export RCLONE_CONFIG_HETZNER_HOST_KEY_ALGORITHMS=ssh-ed25519 RCLONE_CONFIG_HETZNER_KNOWN_HOSTS_FILE="$KEYFILE" RCLONE_CONFIG_HETZNER_SHELL_TYPE=none
    export RCLONE_CONFIG_SECRET_TYPE=crypt RCLONE_CONFIG_SECRET_REMOTE=hetzner:backup
    export RCLONE_CONFIG_HETZNER_PASS="$(ask Access)"
    export RCLONE_CONFIG_SECRET_PASSWORD="$(ask Crypt)"
@@ -226,17 +271,19 @@ Your backup uses standard formats. It can be opened with only [restic](https://r
    restic -r rclone:secret:restic snapshots --no-lock --tag drive
    ```
 
-5. Restore the newest one. Replace `SOURCE` with the name of the backed-up drive in the list, and `TARGET` with the encrypted drive to restore to.
+5. Choose a backup and compare its 8-character ID with your paper record. Replace `SOURCE` with the name of the backed-up drive in the list, and `TARGET` with the encrypted drive to restore to. Then paste the block and type the ID.
 
    ```zsh
-   restic -r rclone:secret:restic restore "latest:/Volumes/SOURCE" --tag drive --no-lock --verify --exclude-xattr com.apple.macl --exclude-xattr com.apple.provenance --target "/Volumes/TARGET/Restored"
+   read -r "SID?Backup ID: "
+   DEST=$(mktemp -d "/Volumes/TARGET/Restored-XXXXXXXX") &&
+     restic -r rclone:secret:restic restore "$SID:/Volumes/SOURCE" --no-lock --verify --exclude-xattr com.apple.macl --exclude-xattr com.apple.provenance --overwrite never --target "$DEST"
    ```
 
-6. Close the Terminal window. That removes the passwords from memory.
+6. Close the Terminal window. That ends the session that holds the passwords.
 
 ## Remove boxbackup from a Mac
 
-This removes the program and its local records. It doesn't touch your drives or the backup at Hetzner.
+[Save your inventory](README.md#save-your-inventory) first if you may still need this backup. This removes the program and its local records. It doesn't touch your drives or the backup at Hetzner.
 
 ```sh
 sudo rm -rf /Library/BoxBackup /etc/paths.d/boxbackup

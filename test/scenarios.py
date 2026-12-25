@@ -3,6 +3,7 @@
 Runs only against made-up files, a local server and, on a Mac, new virtual drives."""
 import concurrent.futures
 import filecmp
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -52,7 +53,7 @@ class Case:
         return [(f"{name} password: ", pw[name]) for name in (first, "Crypt", "Salt", "Restic")]
 
     def begin(self, command, *steps):
-        terminal = Terminal(CLI + [command], self.env())
+        terminal = Terminal(CLI + command.split(), self.env())
         for prompt, reply in steps:
             terminal.answer(prompt, reply)
         return terminal
@@ -225,6 +226,72 @@ def new_mac(c):
     assert not (c.home / ".boxbackup/state.json").exists()
 
 
+def inventory_recovery(c):
+    c.start()
+    c.backup()
+    archive = c.work / "state.json"
+    shutil.copy(c.home / ".boxbackup/state.json", archive)
+    first = c.home
+    c.forget_mac()
+    path, digest = ("saved state.json: ", str(archive)), "from separate record: "
+    c.run("recover", ("saved state.json: ", str(c.work / "nothing")), status=1, has="There is no such file")
+    c.run("recover", path, (digest, "0" * 64), status=1, has="Inventory does not match", lacks="password:")
+    right = (digest, hashlib.sha256(archive.read_bytes()).hexdigest().upper())
+    steps = (path, right, *c.secrets(), NEWEST, ALL)
+    c.run("recover", *steps, ("own disk: ", c.source.name), status=1, has="different one")
+    for answer in ("", "ADOPT"):
+        assert not (c.home / ".boxbackup/state.json").exists()
+        seen = c.run("recover", *steps, ("own disk: ", c.spare.name), ("to finish: ", answer),
+                     has=("and no others", "RESTORE COMPLETE"))
+        same(c.source, c.restored(seen))
+    adopted = c.home / ".boxbackup/state.json"
+    assert adopted.read_bytes() == archive.read_bytes()
+    c.run("backup --verify-inventory", (digest, "0" * 64), status=1, has="Inventory does not match", lacks="password:")
+    seen = c.run("backup --verify-inventory", (digest, hashlib.sha256(adopted.read_bytes()).hexdigest()), *c.secrets(),
+                 has=("BACKUP COMPLETE", "Backup 2 "))
+    # The last value shown is the one to save.
+    assert seen.split("Inventory SHA-256: ")[-1][:64] == hashlib.sha256(adopted.read_bytes()).hexdigest()
+    # The saved copy is now one backup behind.
+    c.run("recover", path, right, *c.secrets(), status=1, has=("no record of", "Verified recovery"))
+    c.home = first
+
+
+def second_mac(c):
+    """Two backups from another Mac don't lock out the first one."""
+    c.start()
+    c.backup()
+    first = c.home
+    c.forget_mac()
+    c.run("reconnect", ("sub1: ", LOGIN), ("from now on: ", c.spare.name), *c.secrets(), status=1,
+          has="Give this drive that name")
+    c.run("reconnect", ("sub1: ", LOGIN), ("from now on: ", c.source.name), *c.secrets(), ("to stop: ", "MATCHES"))
+    c.backup()
+    c.backup()
+    c.home = first
+    c.backup(("to stop: ", "MINE"), has=("Backup 4 ", "BACKUP COMPLETE"))
+    seen = c.run("list", *c.secrets(), lacks="no record of")
+    assert seen.count("may be INCOMPLETE") == 2, seen
+    c.backup(has="Backup 5 ", lacks="no record of")
+
+
+def sample_interrupted(c):
+    """A finished upload stays recorded, with its unread files, if the check after it is cut off."""
+    c.start()
+    c.backup()
+    locked = c.source / "Trips/locked.txt"
+    locked.write_text("secret")
+    locked.chmod(0)
+    terminal = c.begin("backup", *c.secrets())
+    terminal.expect("downloading a 1 GB sample")
+    os.write(terminal.fd, b"\x03")
+    terminal.finish()
+    assert terminal.status == 130 and len(c.state()["snapshots"]) == 3
+    c.run("list", *c.secrets(), has="INCOMPLETE, 1 unread", lacks="no record of")
+    c.run("restore", *c.secrets(), NEWEST, status=1, has="missing some files")
+    locked.chmod(0o600)
+    c.backup(has="Backup 3 ", lacks=("no record of", "INCOMPLETE"))
+
+
 def old_records(c):
     c.start()
     c.backup()
@@ -281,6 +348,20 @@ def interrupted_check(c):
     terminal.finish()
     assert terminal.status == 130
     c.run("check", *c.secrets(), has=("Continuing at part 2", "FULL CHECK COMPLETE"), lacks="Part 1 of 3")
+    # The connection drops after the last part. Nothing is downloaded a second time.
+    terminal = c.begin("check", *c.secrets())
+    terminal.expect("Part 3 of 3")
+    terminal.expect("no errors were found")
+    c.server.down()
+    terminal.finish()
+    c.server.up()
+    assert terminal.status == 1, terminal.seen[-2000:]
+    c.run("check", *c.secrets(), has=("Every part was already checked", "FULL CHECK COMPLETE"), lacks="Part 3 of 3")
+    # Parts checked long ago don't count.
+    path = c.home / ".boxbackup/check.json"
+    ids = sorted(item["id"] for item in c.state()["snapshots"])
+    path.write_text(json.dumps(dict(repository=c.state()["repository"], ids=ids, parts=3, started="2020-01-01", next=4)))
+    c.run("check", *c.secrets(), has=("Part 1 of 3", "FULL CHECK COMPLETE"))
 
 
 def unread(c):
@@ -362,7 +443,14 @@ def damaged(c):
     (c.source / "later.bin").unlink()
     same(c.source, c.restored(seen))
     c.forget_mac()
-    c.run("rescue", *steps, has="RESTORE COMPLETE")
+    c.run("rescue", *steps, has="RESTORE COMPLETE", lacks="an older or different one")
+    # Later this Mac has a newer backup elsewhere. The old box can still be opened.
+    records = c.home / ".boxbackup/state.json"
+    records.write_text(json.dumps(dict(
+        format=1, login="u7-sub1", source=str(c.source), uuid="other", repository="a" * 64, checked=None,
+        snapshots=[dict(id="b" * 64, time="", kind="drive")])))
+    records.chmod(0o600)
+    c.run("rescue", *steps, has=("an older or different one", "RESTORE COMPLETE"))
     assert before == sorted(str(p) for p in c.store.rglob("*")), "rescue changed something"
 
 
@@ -409,7 +497,10 @@ def damaged_records(c):
     c.start()
     c.backup()
     path = c.home / ".boxbackup/state.json"
-    for text in ("", "{", '{"format": 1}', "[]"):
+    good = c.state()
+    broken = [dict(good, **change) for change in (dict(checked="soon"), dict(login="u1"), dict(source="/tmp/x"),
+              dict(repository="x"), dict(snapshots=good["snapshots"] * 2), dict(snapshots=[{}]))]
+    for text in ["", "{", '{"format": 1}', "[]", "null", "\u00e9"] + [json.dumps(state) for state in broken]:
         path.write_text(text)
         c.run("backup", status=1, has=("records in", "Your backup is not affected"))
     path.rename(path.with_name("damaged.json"))
@@ -443,11 +534,12 @@ def guide_commands(c):
     recovery = (pages / "RECOVERY.md").read_text()
     manual = [body for language, body in docs.blocks(recovery) if language == "zsh"]
     assert len(manual) == 4
+    chosen_id = c.state()["snapshots"][-1]["id"][:8]
     c.forget_mac()
     zsh = Terminal([shutil.which("zsh"), "-f", "-i"], c.env())
     answers = [[("username: ", LOGIN)], [(f"{n} password: ", c.pw[n]) for n in ("Access", "Crypt", "Salt")],
-               [("password for repository: ", c.pw["Restic"])], [("password for repository: ", c.pw["Restic"])]]
-    results = (c.server.pin, "", "1 snapshots", "Summary: Restored")
+               [("password for repository: ", c.pw["Restic"])], [("Backup ID: ", chosen_id), ("password for repository: ", c.pw["Restic"])]]
+    results = (c.server.pin, "", chosen_id, "Summary: Restored")
     for body, replies, result in zip(manual, answers, results):
         for old, new in (("/Library/BoxBackup/tools", TOOLS), ("$LOGIN.your-storagebox.de", "127.0.0.1"),
                          ("-p 23", f"-p {c.server.port}"), ("PORT=23", f"PORT={c.server.port}"),
@@ -462,7 +554,8 @@ def guide_commands(c):
     time.sleep(.5)
     os.write(zsh.fd, b"exit\n")
     zsh.finish()
-    same(c.source, c.spare / "Restored")
+    manual, = [p for p in c.spare.glob("Restored-*") if p != c.restored(seen)]
+    same(c.source, manual)
 
 
 def setup_interrupted(c):
@@ -474,6 +567,26 @@ def setup_interrupted(c):
     c.run("backup", status=1, has="Finish it with: boxbackup start")
     c.run("start", ("continue: ", "NEW"), *c.secrets(), has="SETUP COMPLETE")
     c.backup()
+    # Setup is cut off after restic stored its key but before its settings.
+    second = c.store / "second"
+    c.forget_mac()
+    c.server.down()
+    c.server = Server(c.work, LOGIN, c.pw["Access"], second)
+    c.servers[LOGIN] = (c.server.port, c.server.pin)
+    terminal = c.begin("start", *first, *c.secrets())
+    terminal.expect("Restoring to")
+    os.kill(terminal.pid, signal.SIGKILL)
+    terminal.finish()
+    records = c.home / ".boxbackup/state.json"
+    records.write_text(json.dumps(dict(c.state(), repository=None)))
+    files = sorted((p for p in (second / "backup").rglob("*") if p.is_file()), key=lambda p: p.stat().st_mtime)
+    for path in files[1:]:
+        path.unlink()
+    c.settle()
+    c.run("start", ("continue: ", "NEW"), *c.secrets(), has="SETUP COMPLETE")
+    aside, = second.glob(".unfinished-*")
+    assert [p.name for p in aside.rglob("*") if p.is_file()] == [files[0].name], "the unfinished backup was not kept"
+    c.backup(has="Backup 1 ")
 
 
 def protected(c):
@@ -541,26 +654,34 @@ class MacVolumes:
             ["diskutil", "info", "-plist", first["dev-entry"]]))["APFSContainerReference"]
         self.disk = first["dev-entry"]
         self.used = {}
+        self.uuids = {}
 
     def make(self, name):
         password = b.new_password("Drive")
         subprocess.run(["diskutil", "apfs", "addVolume", self.container, "APFS", name, "-stdinpassphrase"],
                        input=password.encode(), check=True, stdout=subprocess.DEVNULL)
+        drive = b.find_volume(name)
+        info = b.describe_volume(drive)
+        assert info["APFSContainerReference"] == self.container
+        # A UUID always means this volume. macOS can give its name or device number to another one.
+        self.uuids[drive.name] = info["VolumeUUID"]
         self.used[name] = password
-        return Path("/Volumes") / name
+        return drive
 
     def replace(self, case):
         name, kept = case.source.name, case.work / "kept"
         shutil.copytree(case.source, kept, ignore=shutil.ignore_patterns(*b.SKIPPED))
-        subprocess.run(["diskutil", "apfs", "deleteVolume", str(case.source)], check=True, stdout=subprocess.DEVNULL)
+        self.remove(case.source)
         self.make(name)
         shutil.copytree(kept, case.source, dirs_exist_ok=True)
 
     def remove(self, drive):
         """macOS allows only a limited number of volumes at a time."""
-        for _ in range(5):
-            done = subprocess.run(["diskutil", "apfs", "deleteVolume", str(drive)], capture_output=True, text=True)
-            if not done.returncode:
+        uuid = self.uuids[drive.name]
+        for _ in range(8):
+            done = subprocess.run(["diskutil", "apfs", "deleteVolume", uuid], capture_output=True, text=True)
+            # diskutil can report an error although the volume is gone.
+            if not done.returncode or subprocess.run(["diskutil", "info", uuid], capture_output=True).returncode:
                 return
             time.sleep(1)
         print(f"Could not remove {drive}: {done.stdout}{done.stderr}", flush=True)
@@ -570,26 +691,29 @@ class MacVolumes:
 
 
 # The slowest come first, so they overlap with the rest.
-SCENARIOS = (interrupted, routine, new_mac, wrong_passwords, attacked, finding, damaged, old_records, restore_choices,
-             lost_mac, drive_replaced, unread, interrupted_check, typed_from_paper, wrong_answers, setup_interrupted,
+SCENARIOS = (interrupted, setup_interrupted, inventory_recovery, second_mac, sample_interrupted, routine, new_mac,
+             wrong_passwords, attacked, finding, damaged, old_records, restore_choices,
+             lost_mac, drive_replaced, unread, interrupted_check, typed_from_paper, wrong_answers,
              damaged_records, protected, guide_commands)
 
 
 def attempt(scenario, base, volumes):
-    began, case = time.time(), None
+    began, case, problem = time.time(), None, None
     try:
         case = Case(base, volumes)
         scenario(case)
-        return scenario.__name__, None, time.time() - began
     except BaseException:
-        return scenario.__name__, traceback.format_exc(), time.time() - began
-    finally:
+        problem = traceback.format_exc()
+    try:
         if case:
             case.close()
+    except Exception:
+        problem = (problem or "") + traceback.format_exc()
+    return scenario.__name__, problem, time.time() - began
 
 
 def main():
-    if MAC and os.environ.get("GITHUB_ACTIONS") != "true":
+    if MAC and os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
         sys.exit("On a Mac this test runs only on GitHub's disposable machines.")
     chosen = [s for s in SCENARIOS if not sys.argv[1:] or s.__name__ in sys.argv[1:]]
     failed = 0

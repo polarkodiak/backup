@@ -4,12 +4,13 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import unicodedata
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import Terminal, b
 from scenarios import MacVolumes
 
-if sys.platform != "darwin" or os.environ.get("GITHUB_ACTIONS") != "true":
+if sys.platform != "darwin" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
     sys.exit("This test runs only on GitHub's disposable Macs.")
 PLACE = Path("/Library/BoxBackup")
 
@@ -72,12 +73,20 @@ def drives():
             password = volumes.used["Lock Test"]
             subprocess.run(["diskutil", "apfs", "lockVolume", uuid], check=True, stdout=subprocess.DEVNULL)
             refuses("No drive named", b.inspect_volume, drive)
-            for attempt, works in ((password[:-1] + "z", False), (password, True)):
+            for attempt, works in ((password[:-1] + ("z" if password[-1] != "z" else "a"), False), (password, True)):
                 done = subprocess.run(["diskutil", "apfs", "unlockVolume", uuid, "-stdinpassphrase"],
                                       input=attempt.encode(), capture_output=True)
                 assert (done.returncode == 0) == works, done
             assert b.inspect_volume(drive) == uuid
             refuses("No drive named", b.inspect_volume, Path("/Volumes/Nothing Here"))
+            # The same accented name, stored in either of the two ways, is found however it is typed.
+            for form in ("NFC", "NFD"):
+                name = unicodedata.normalize(form, f"Caf\u00e9 {form}")
+                made = volumes.make(name)
+                for typed in ("NFC", "NFD"):
+                    found = b.find_volume(unicodedata.normalize(typed, name))
+                    assert b.inspect_volume(found) == b.inspect_volume(made), (form, typed, found)
+            refuses("No drive named", b.find_volume, "caf\u00e9 nfc")
             assert b.filevault_on() in (True, False)
         finally:
             volumes.close()
@@ -93,6 +102,8 @@ def updates():
         shell("curl -fsSL https://github.com/restic/restic/releases/download/v0.19.0/restic_0.19.0_darwin_arm64.bz2"
               " | bunzip2 > restic && curl -fsSLO https://downloads.rclone.org/v1.70.0/rclone-v1.70.0-osx-arm64.zip"
               " && unzip -q -j rclone-v1.70.0-osx-arm64.zip rclone-v1.70.0-osx-arm64/rclone"
+              " && echo 'f6c965a0f7f59464614130d79246479d48e2aa6780c34d27df6e48c8ee0308bd  restic' | shasum -a 256 -c"
+              " && echo '9e4b332e90ab9e3820d40840ada2758f54830b9b7dd0b8204c29cc497d4e97f0  rclone' | shasum -a 256 -c"
               f" && sudo install -o root -g wheel -m 755 restic rclone {PLACE}/tools/", cwd=work)
     refuses("too old", b.check_versions, b.base_environment())
     for command in commands:
