@@ -40,6 +40,12 @@ def blocks(text):
 def main():
     set_value("install.sh", r"(?m)(^SUM_BOXBACKUP=)\S+()$")
     set_value("README.md", r'(echo ")\S+(  install\.sh")')
+    if "--write" not in sys.argv:
+        subprocess.run(["ssh-keygen", "-Y", "verify", "-f", "./allowed_signers", "-I", "release",
+                        "-n", "boxbackup", "-s", "SHA256SUMS.sig"], input=(ROOT / "SHA256SUMS").read_bytes(),
+                       cwd=ROOT, check=True)
+        names = ["README.md", "RECOVERY.md", "SECURITY.md", "backup.py", "emergency.py", "install.sh"]
+        assert (ROOT / "SHA256SUMS").read_text() == "".join(f"{digest(name)}  {name}\n" for name in names)
     pages = {path.name: path.read_text() for path in ROOT.glob("*.md")}
     for name, text in pages.items():
         assert "@" not in re.sub(r"[\w.]+@[\w.]+", "", text), f"{name} has an unfilled placeholder"

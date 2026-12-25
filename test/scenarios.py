@@ -53,6 +53,8 @@ class Case:
 
     def begin(self, command, *steps):
         terminal = Terminal(CLI + command.split(), self.env())
+        if command in ("check", "check --continue"):
+            terminal.answer(*self.proof())
         for prompt, reply in steps:
             terminal.answer(prompt, reply)
         return terminal
@@ -282,7 +284,7 @@ def changed_inventory(c):
         c.records.write_text(json.dumps(changed))
         altered = c.records.read_bytes()
         c.run("backup", c.proof(), status=1, has="not the SHA-256", lacks="password:")
-        c.run("check", *c.secrets(), has="FULL CHECK COMPLETE", lacks="Inventory SHA-256")
+        c.run("check", status=1, has="not the SHA-256", lacks="password:")
         assert c.records.read_bytes() == altered and c.saved[c.home] == value
         c.run("records", ("just saved: ", value), status=1, has="not the SHA-256")
     c.records.write_bytes(good)
@@ -320,7 +322,7 @@ def sample_interrupted(c):
     assert terminal.status == 130 and len(c.state()["snapshots"]) == 3
     assert "locked.txt" in (c.home / ".boxbackup/unread.txt").read_text()
     c.run("list", *c.secrets(), has="NOT CONFIRMED", lacks="no record of")
-    c.run("check", *c.secrets(), has=("NOTE: the newest backup is marked NOT CONFIRMED", "FULL CHECK COMPLETE"))
+    c.run("check", status=1, has="not the SHA-256", lacks="password:")
     c.run("restore", *c.secrets(), ("number you want: ", ""), status=1, has="The newest complete one is 1.")
     locked.chmod(0o600)
     # The last saved value is from before that run. Its backup has to be confirmed.
@@ -464,9 +466,9 @@ def unread(c):
     assert c.run("list", *c.secrets()).count("NOT CONFIRMED") == 2
     c.home = first
     locked.chmod(0o600)
-    c.backup(has=("BACKUP COMPLETE", "Backup 3 "), lacks="no record of")
-    c.run("restore", *c.secrets(), NEWEST, ("for everything: ", "/Trips"), ("own disk: ", c.spare.name),
-          has="RESTORE COMPLETE")
+    c.backup(status=1, has="status record changed", lacks="BACKUP COMPLETE")
+    c.run("check", *c.secrets(), status=1, has="status record changed", lacks="FULL CHECK COMPLETE")
+    c.run("restore", *c.secrets(), ("number you want: ", ""), status=1, has="not known to be complete")
 
 
 def ssh_keys(c):
@@ -475,22 +477,24 @@ def ssh_keys(c):
     c.others.append(main)
     c.servers[MAIN] = (main.port, main.pin)
     steps = (("u123456: ", MAIN), ("Main password: ", c.pw["Main"]))
-    c.run("keys", *steps, has="NO SSH KEYS", lacks=("Crypt", "DISABLE"))
+    c.run("keys", *steps, has="NO AUTHORIZATION FILES FOUND", lacks=("Crypt", "DISABLE"))
     c.start()
     for folder in (c.store, c.store / b.FOLDER):
         (folder / ".ssh").mkdir()
+        (folder / ".ssh/notes.txt").write_text("unrelated")
         (folder / ".ssh/authorized_keys").write_text("ssh-ed25519 AAAA someone")
     c.settle()
-    c.backup(has=("WARNING: this login also accepts SSH keys", "BACKUP COMPLETE"))
+    c.backup(status=1, has="WARNING: SSH authorization", lacks="BACKUP COMPLETE")
     both = (" .ssh/authorized_keys", f" {b.FOLDER}/.ssh/authorized_keys")
     c.run("keys", *steps, ("to stop: ", ""), status=1, has=(*both, "Nothing was changed"))
-    c.run("keys", *steps, ("to stop: ", "DISABLE"), has=(*both, "NO SSH KEYS"))
+    c.run("keys", *steps, ("to stop: ", "DISABLE"), has=(*both, "NO AUTHORIZATION FILES FOUND"))
     for folder in (c.store, c.store / b.FOLDER):
-        name, = (p.name for p in (folder / ".ssh").iterdir())
+        assert (folder / ".ssh/notes.txt").read_text() == "unrelated"
+        name, = (p.name for p in (folder / ".ssh").iterdir() if p.name != "notes.txt")
         assert name.startswith("disabled-"), name
     c.settle()
-    c.run("keys", *steps, has="NO SSH KEYS", lacks="DISABLE")
-    c.backup(has="Backup 2 ", lacks="SSH keys")
+    c.run("keys", *steps, has="NO AUTHORIZATION FILES FOUND", lacks="DISABLE")
+    c.backup(has="Backup 1 ", lacks="WARNING: SSH authorization")
 
 
 def comparing(c):
@@ -517,6 +521,15 @@ def comparing(c):
     result(has="SAME. All 7 files", lacks="DIFFERENT")
     # The same folders can be given as full paths.
     c.run("compare", ("the originals: ", str(c.source) + "/"), ("the copy: ", str(copy)), has="SAME. ")
+    (c.source / "Sibling").mkdir()
+    c.run("compare", ("the originals: ", str(c.source / "Trips")),
+          ("the copy: ", str(c.source / "Sibling/../Trips")), status=1, has="two separate folders")
+    (c.source / "Sibling").rmdir()
+    hidden = copy / "Trips/.TemporaryItems"
+    hidden.rename(copy / "temp")
+    c.run("compare", ("the originals: ", str(c.source / "Trips")), ("the copy: ", str(copy / "Trips")),
+          status=3, has="missing in the copy")
+    (copy / "temp").rename(hidden)
     first = copy / "Trips/Day One.txt"
     when = first.stat().st_mtime
 
@@ -584,6 +597,9 @@ def attacked(c):
     b.run([str(TOOLS / "rclone"), "deletefile", "secret:restic/snapshots/" + gone], box.env)
     c.settle()
     before = c.records.read_bytes()
+    c.records.write_bytes((c.home / ".boxbackup/before.json").read_bytes())
+    c.run("check", status=1, has="not the SHA-256", lacks="password:")
+    c.records.write_bytes(before)
     c.backup(status=1, has=("gone from Hetzner", gone[:8], "Stopped before changing anything"))
     assert c.records.read_bytes() == before
     c.run("list", *c.secrets(), has=("gone from Hetzner", "Backup 1 "))
@@ -625,7 +641,7 @@ def damaged(c):
     # A stored file is missing.
     pack.unlink()
     c.settle()
-    c.run("check", *c.secrets(), status=1, has="This part failed")
+    c.run("check --data-only", *c.secrets(), status=1, has="This part failed")
     # Everything is deleted. Only Hetzner's own snapshot is left.
     shutil.rmtree(folder / "backup")
     c.settle()
@@ -722,53 +738,49 @@ def damaged_records(c):
 
 
 def guide_commands(c):
-    """Run the commands that RECOVERY.md prints for a restore without boxbackup, changing only the server and places."""
+    """Exercise independent offline recovery, with real restic and rclone against the fixture."""
+    import importlib.util
+    import io
+    from unittest.mock import patch
+    spec = importlib.util.spec_from_file_location("emergency", Path(__file__).resolve().parents[1] / "emergency.py")
+    em = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(em)
     c.start()
     c.backup()
-    everything = docs.blocks((Path(__file__).resolve().parents[1] / "RECOVERY.md").read_text())
-    clean, = [body for _, body in everything if body.startswith("env -i")]
-    manual = [body for language, body in everything if language == "zsh"]
-    assert len(manual) == 4
-    chosen, target = c.state()["snapshots"][-1]["id"], str(c.spare.parent) + "/"
-    c.forget_mac()
-    settings = dict(c.env(), RCLONE_CONFIG_HETZNER_TYPE="local", RESTIC_REPOSITORY="elsewhere", RESTIC_PASSWORD="wrong")
-    zsh = Terminal([shutil.which("zsh"), "-f", "-i"], settings)
-
-    def paste(body, *replies, result):
-        for old, new in (("/Library/BoxBackup/tools", TOOLS), ("$LOGIN.your-storagebox.de", "127.0.0.1"),
-                         ("-p 23", f"-p {c.server.port}"), ("PORT=23", f"PORT={c.server.port}"), ("/Volumes/", target)):
-            body = body.replace(old, str(new))
-        time.sleep(.5)
-        # Terminal sends pasted text like this.
-        os.write(zsh.fd, b"\x1b[200~" + body.rstrip().encode() + b"\x1b[201~\n")
-        for prompt, reply in replies:
-            zsh.answer(prompt, reply)
-        zsh.expect(result)
-        return zsh.seen[zsh.at:]
-    paste(clean, result="% ")
-    # The server is not the one the page expects. Then none of the later blocks does anything.
-    paste(manual[0], ("username: ", LOGIN), result="verified: NO, stop here")
-    before = len(zsh.seen)
-    paste(manual[1], result="% ")
-    paste(manual[2], result="% ")
-    paste(manual[3], ("Backup ID: ", "x"), ("Path in the backup: ", "/x"), ("Drive to restore to: ", c.spare.name), result="% ")
-    paste("echo still-here", result="\nstill-here")
-    assert not any(f"{word} password: " in zsh.seen[before:] for word in b.NAMES) and "for repository" not in zsh.seen[before:]
-    assert not list(c.spare.glob("Restored-*"))
-    paste(manual[0].replace(b.PIN, c.server.pin), ("username: ", LOGIN), result="verified: yes")
-    paste(manual[1], *[(f"{n} password: ", c.pw[n]) for n in ("Access", "Crypt", "Salt")], result="% ")
-    restic = ("password for repository: ", c.pw["Restic"])
-    paste(manual[2], restic, result=chosen[:8])
-    paste(manual[3], ("Backup ID: ", chosen[:8]), ("Path in the backup: ", str(c.source)),
-          ("Drive to restore to: ", c.spare.name), restic, result="Summary: Restored")
-    zsh.expect("% ")
-    paste("exit", result="% ")
-    paste("echo left:$RCLONE_CONFIG_SECRET_TYPE:", result="left::")
-    os.write(zsh.fd, b"exit\n")
-    zsh.finish()
-    assert "unread-0" in zsh.seen and "of-" + chosen[:20] in zsh.seen, "the page explains how to see completeness"
-    manual, = c.spare.glob("Restored-*")
-    same(c.source, manual)
+    em.PORT = c.server.port
+    em.VOLUMES = c.source.parent
+    em.hostname = lambda login: "127.0.0.1"
+    em.volume = lambda path: (c.state()["uuid"] if path == c.source else "spare", True)
+    sid = c.state()["snapshots"][-1]["id"]
+    answers = [str(c.records), c.saved[c.home]]
+    def attempt(inputs, success=None):
+        replies = iter(inputs)
+        def ask(prompt):
+            return next(replies)
+        def secret(prompt):
+            return c.pw[prompt.split()[0]]
+        log = io.StringIO()
+        def show(*args, **kwargs):
+            print(*args, file=log, **kwargs)
+        with patch.object(em, "input", ask, create=True), patch.object(em.getpass, "getpass", secret), \
+                patch.object(em, "print", show, create=True):
+            try:
+                em.recover(TOOLS)
+            except SystemExit as error:
+                assert success is None and "STOP" in str(error), error
+                return
+            assert success and success in log.getvalue()
+    attempt(answers)
+    em.PIN = c.server.pin
+    attempt(answers + [sid[:8]])
+    attempt(answers + [sid, "../other"])
+    attempt(answers + [sid, c.source.name])
+    attempt(answers + [sid, c.spare.name, "RESTORE"], "Verified restore finished")
+    attempt(["SALVAGE", LOGIN, sid, c.spare.name, "RESTORE"], "History unverified")
+    copies = list(c.spare.glob("Restored-*"))
+    assert len(copies) == 2
+    for copy in copies:
+        same(c.source, copy)
 
 
 def setup_interrupted(c):
