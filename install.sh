@@ -14,7 +14,7 @@ SUM_RESTIC_DOWNLOAD=0962c515acd9fb6937a658e9d8505200f72a6a0c6a2d334c0290b8002377
 SUM_RCLONE_DOWNLOAD=f8a11796fca19cf93e8f2ea9975c63ce976b48975af3f3ccf734441479eac292
 SUM_RESTIC=9263cc41641f056b32a09ac133974bed8359d3310d2f42f9e9e46b19760d80bf
 SUM_RCLONE=51a57a38e5f45fab1ab3e0b90f97674b3d66180719bc89018ace9b99d78761f5
-SUM_BOXBACKUP=1dba572a72e951b63740fbb11038f3f6e62997555ca0f8ee409b5a723d213c0b
+SUM_BOXBACKUP=c2c76ec3c3875e1118e03a1dabdf0c1740e2a8665bccd9d903ae7e3e854808b8
 
 stop() { printf '\nSTOP: %s\n' "$1" >&2; exit 1; }
 matches() { [ "$(shasum -a 256 "$2" | cut -d ' ' -f 1)" = "$1" ] || stop "$3 is not the expected file. Nothing was started. Download this guide again."; }
@@ -27,6 +27,12 @@ xcode-select -p >/dev/null 2>&1 || stop "Apple's command line tools are missing.
 /usr/bin/python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 9))' || stop "Update macOS and Apple's command line tools."
 
 here=$(cd "$(dirname "$0")" && pwd -P)
+# The user first authenticates allowed_signers independently, before running this file.
+(
+    cd "$here"
+    /usr/bin/ssh-keygen -Y verify -f ./allowed_signers -I release -n boxbackup -s SHA256SUMS.sig < SHA256SUMS
+    /usr/bin/shasum -a 256 -c SHA256SUMS
+)
 matches "$SUM_BOXBACKUP" "$here/backup.py" "backup.py"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
