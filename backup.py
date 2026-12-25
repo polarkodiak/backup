@@ -633,10 +633,13 @@ def of_drive(row, source):
             and "drive" in (row.get("tags") or []))
 
 
-def compare(state, rows):
-    """Report backups that vanished from, or were added to, Hetzner since this Mac last looked."""
+def compare(state, rows, unproven=()):
+    """Report backups that vanished from, or were added to, Hetzner since this Mac last looked.
+
+    Records that the person's value doesn't prove are good enough for a warning, but not to accept a backup."""
     known = {item["id"] for item in state["snapshots"]}
-    missing = [item for item in state["snapshots"] if item["id"] not in rows]
+    recorded = state["snapshots"] + [item for item in unproven if item["id"] not in known]
+    missing = [item for item in recorded if item["id"] not in rows]
     if missing:
         print("\nWARNING: these backups were made by this Mac but are gone from Hetzner:")
         for item in missing:
@@ -743,7 +746,7 @@ def backup():
                 "Stopped. Nothing was changed.")
     stay_awake()
     box, rows = open_box(state)
-    missing, extra = compare(state, rows)
+    missing, extra = compare(state, rows, load()["snapshots"])
     require(not missing, "Stopped before changing anything, because backups are missing.")
     if extra:
         accept(state, extra)
@@ -1159,7 +1162,7 @@ def differences(one, two, done, top=True):
     try:
         lists = [set(os.listdir(folder)) for folder in (one, two)]
     except OSError as error:
-        yield f"can't be read ({error.strerror})", one
+        yield f"can't be read ({error.strerror})", error.filename or one
         return
     # Finder rewrites .DS_Store at any time. The others are macOS's own folders, only at the top.
     left, right = [names - {".DS_Store"} - set(SKIPPED if top else ()) for names in lists]
@@ -1195,7 +1198,7 @@ def differences(one, two, done, top=True):
             if attributes(first) != attributes(second):
                 yield "same contents, different tags or attributes", first
         except OSError as error:
-            yield f"can't be read ({error.strerror})", first
+            yield f"can't be read ({error.strerror})", error.filename or first
 
 
 def ask_folder(prompt):

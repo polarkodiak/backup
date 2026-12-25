@@ -37,7 +37,8 @@ class Backup(unittest.TestCase):
                                         total_bytes_processed=1, data_added=1), {})
         box.snapshots.side_effect = [rows(*group) for group in listings]
         box.visible.return_value = checked
-        with patch.object(b, "proven_state", return_value=state), patch.object(b, "save"), \
+        with patch.object(b, "proven_state", return_value=state), patch.object(b, "load", return_value=state), \
+             patch.object(b, "save"), \
              patch.object(b, "inspect_volume", return_value="drive"), patch.object(b, "stay_awake"), \
              patch.object(b, "case_sensitive", return_value=False), patch.object(b, "show_inventory"), \
              patch.object(b, "last_check", return_value=None), \

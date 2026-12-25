@@ -60,7 +60,7 @@ Do the steps in order and finish each one before starting the next. If you see s
 5. Check the installer. The answer must be exactly `install.sh: OK`. If it isn't, stop, delete the folder and the ZIP, and download again. This detects a damaged download. If someone you trust, such as an auditor, gave you the installer's SHA-256 separately, it must also be the same as the one in this command.
 
    ```sh
-   echo "2ad2d968a83e7351aa4b8beacd54f5d6d103fb71326ad8cb545467e2ab2a0a11  install.sh" | shasum -a 256 -c
+   echo "cceb772b37985db74f57dcf15c915bf2c6f3f4d3362d6b821dc8e7eb64f5d424  install.sh" | shasum -a 256 -c
    ```
 
 6. Install. Type your Mac login password when asked. Nothing appears as you type.

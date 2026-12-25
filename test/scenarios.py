@@ -341,7 +341,14 @@ def old_records(c):
           has=("no record of", "RESTORE COMPLETE"))
     c.backup(("to stop: ", ""), status=1, has="Nothing was changed")
     c.backup(("to stop: ", "MINE"), has="Backup 3 ")
+    value = c.saved[c.home]
     c.backup(has="Backup 4 ", lacks="no record of")
+    # The last value wasn't saved, and that backup was deleted meanwhile. The older value must not hide this.
+    gone = c.state()["snapshots"][-1]["id"]
+    b.run([str(TOOLS / "rclone"), "deletefile", "secret:restic/snapshots/" + gone], c.box().env)
+    c.settle()
+    c.saved[c.home] = value
+    c.backup(status=1, has=("from before the last backup", "gone from Hetzner", gone[:8]))
 
 
 def interrupted(c):
@@ -532,7 +539,7 @@ def comparing(c):
            "a different kind of item: ")
     change(lambda: (copy / "new").mkdir(), (copy / "new").rmdir, "only in the copy: ")
     if os.getuid():
-        change(lambda: first.chmod(0), lambda: first.chmod(0o600), "can't be read ")
+        change(lambda: first.chmod(0), lambda: first.chmod(0o600), "can't be read ", str(first))
         change(lambda: (copy / "Trips/.TemporaryItems").chmod(0), lambda: (copy / "Trips/.TemporaryItems").chmod(0o700),
                "can't be read ")
     result(has="SAME. ")
