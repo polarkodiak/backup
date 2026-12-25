@@ -3,6 +3,7 @@ import importlib.machinery
 import importlib.util
 import os
 from pathlib import Path
+import re
 import secrets
 import select
 import socket
@@ -98,6 +99,12 @@ class Terminal:
         self.status = os.waitstatus_to_exitcode(os.waitpid(self.pid, 0)[1])
         os.close(self.fd)
         return self.seen
+
+
+def digest_shown(seen):
+    """The last inventory value on the screen, which is the one to save."""
+    values = re.findall(r"Inventory SHA-256: ([0-9a-f]{64})", seen)
+    return values[-1] if values else None
 
 
 def passwords():

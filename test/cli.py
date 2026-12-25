@@ -11,9 +11,9 @@ config = json.loads(os.environ["BOXBACKUP_TEST"])
 real_connect = b.connect
 
 
-def connect(login):
+def connect(login, **options):
     b.PORT, b.PIN = config["servers"][login]
-    return real_connect(login)
+    return real_connect(login, **options)
 
 
 b.connect = connect
@@ -25,7 +25,8 @@ if config.get("filevault") is not None:
 if not MAC:
     b.VOLUMES = Path(config["volumes"])
     b.check_tools = b.stay_awake = b.clear_clipboard = b.require_mac = lambda: None
-    os.path.ismount = os.path.isdir
+    os.path.ismount = lambda path: Path(path).parent == b.VOLUMES and os.path.isdir(path)
+    b.case_sensitive = lambda path: path.name.startswith("Case ")
 
     def describe_volume(path):
         return dict(MountPoint=str(path), Internal=False, FilesystemType="apfs", FileVault=True,

@@ -3,7 +3,6 @@
 Runs only against made-up files, a local server and, on a Mac, new virtual drives."""
 import concurrent.futures
 import filecmp
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -19,7 +18,7 @@ import traceback
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import docs
-from fixture import MAC, Server, Terminal, TOOLS, b, passwords, random_file
+from fixture import MAC, Server, Terminal, TOOLS, b, digest_shown, passwords, random_file
 
 CLI = [sys.executable if not MAC else "/usr/bin/python3", "-E", "-s", str(Path(__file__).with_name("cli.py"))]
 LOGIN, MAIN = "u123456-sub1", "u123456"
@@ -33,7 +32,7 @@ class Case:
         self.store = self.work / "box/home"
         self.server = Server(self.work, LOGIN, self.pw["Access"], self.store / b.FOLDER)
         self.servers = {LOGIN: (self.server.port, self.server.pin)}
-        self.extra, self.others = {}, []
+        self.extra, self.others, self.saved = {}, [], {}
         tag = self.work.name[-6:]
         self.source, self.spare = volumes.make("Family Photos " + tag), volumes.make("Spare " + tag)
         folder = self.source / "Trips"
@@ -58,9 +57,15 @@ class Case:
             terminal.answer(prompt, reply)
         return terminal
 
+    def finish(self, terminal):
+        """Like a careful person, save the last inventory value that each Mac shows."""
+        seen = terminal.finish()
+        self.saved[self.home] = digest_shown(seen) or self.saved.get(self.home, "0" * 64)
+        return seen
+
     def run(self, command, *steps, status=0, has=(), lacks=()):
         terminal = self.begin(command, *steps)
-        seen = terminal.finish()
+        seen = self.finish(terminal)
         assert terminal.status == status, f"{command}: exit {terminal.status}, expected {status}\n{seen[-3000:]}"
         for text in (has,) if isinstance(has, str) else has:
             assert text in seen, f"{command}: {text!r} not in\n{seen[-3000:]}"
@@ -76,7 +81,10 @@ class Case:
 
     def backup(self, *steps, **options):
         options.setdefault("has", "BACKUP COMPLETE")
-        return self.run("backup", *self.secrets(), *steps, **options)
+        return self.run("backup", self.proof(), *self.secrets(), *steps, **options)
+
+    def proof(self):
+        return "you saved: ", self.saved[self.home]
 
     def restored(self, seen):
         return Path(seen.split("Your files are in ")[1].splitlines()[0].strip())
@@ -88,8 +96,12 @@ class Case:
     def stored(self):
         return sum(p.stat().st_size for p in self.store.rglob("*") if p.is_file())
 
+    @property
+    def records(self):
+        return self.home / ".boxbackup/state.json"
+
     def state(self):
-        return json.loads((self.home / ".boxbackup/state.json").read_text())
+        return json.loads(self.records.read_text())
 
     def box(self):
         """A direct connection, for playing the attacker."""
@@ -148,9 +160,13 @@ def routine(c):
     assert not (c.restored(seen) / "Trips/new.txt").exists()
     seen = c.run("restore", *c.secrets(), NEWEST, ALL, ("own disk: ", c.spare.name))
     same(c.source, c.restored(seen))
+    c.run("compare", ("the originals: ", c.source.name), ("the copy: ", f"{c.spare.name}/{c.restored(seen).name}"),
+          has="SAME. All 5 files")
     copy = c.restored(seen) / "Trips/Day One.txt"
     assert attribute(copy) == "blue" and copy.stat().st_mtime == 1e9
-    c.run("check", *c.secrets(), has=("Part 3 of 3", "FULL CHECK COMPLETE"))
+    before = c.records.read_bytes()
+    c.run("check", *c.secrets(), has=("Part 3 of 3", "FULL CHECK COMPLETE"), lacks="NOTE")
+    assert c.records.read_bytes() == before, "check changed the inventory"
     c.backup(has="BACKUP COMPLETE", lacks="a full check is due")
 
 
@@ -204,7 +220,7 @@ def lost_mac(c):
     c.start()
     c.backup()
     c.forget_mac()
-    c.run("backup", status=1, has="boxbackup reconnect")
+    c.run("backup", status=1, has="boxbackup recover")
     seen = c.run("restore", ("sub1: ", LOGIN), *c.secrets(), NEWEST, ALL, ("own disk: ", c.spare.name),
                  has=("passwords are enough", "RESTORE COMPLETE"))
     same(c.source, c.restored(seen))
@@ -223,37 +239,54 @@ def new_mac(c):
     c.forget_mac()
     c.run("start", ("sub1: ", LOGIN), ("back up: ", c.source.name), ("continue: ", "NEW"), *c.secrets(), status=1,
           has="already holds a backup")
-    assert not (c.home / ".boxbackup/state.json").exists()
+    assert not c.records.exists()
 
 
 def inventory_recovery(c):
     c.start()
     c.backup()
-    archive = c.work / "state.json"
-    shutil.copy(c.home / ".boxbackup/state.json", archive)
-    first = c.home
+    c.run("records", ("just saved: ", "0" * 64), status=1, has="not the SHA-256")
+    right = ("just saved: ", c.saved[c.home])
+    c.run("records", right, ("such as Records: ", c.source.name), status=1, has="Choose a different one")
+    c.run("records", right, ("such as Records: ", c.spare.name), has="INVENTORY SAVED")
+    archive, = c.spare.glob("Inventory-*.json")
+    kept, value = archive.read_bytes(), c.saved[c.home]
+    assert kept == c.records.read_bytes()
     c.forget_mac()
-    path, digest = ("saved state.json: ", str(archive)), "from separate record: "
-    c.run("recover", ("saved state.json: ", str(c.work / "nothing")), status=1, has="There is no such file")
-    c.run("recover", path, (digest, "0" * 64), status=1, has="Inventory does not match", lacks="password:")
-    right = (digest, hashlib.sha256(archive.read_bytes()).hexdigest().upper())
-    steps = (path, right, *c.secrets(), NEWEST, ALL)
+    path = ("inventory file: ", str(archive))
+    c.run("recover", ("inventory file: ", str(c.work / "nothing")), status=1, has="There is no such file")
+    c.run("recover", path, ("with it: ", "0" * 64), status=1, has="Inventory does not match", lacks="password:")
+    steps = (path, ("with it: ", value.upper()), *c.secrets(), NEWEST, ALL)
     c.run("recover", *steps, ("own disk: ", c.source.name), status=1, has="different one")
     for answer in ("", "ADOPT"):
-        assert not (c.home / ".boxbackup/state.json").exists()
+        assert not c.records.exists()
         seen = c.run("recover", *steps, ("own disk: ", c.spare.name), ("to finish: ", answer),
                      has=("and no others", "RESTORE COMPLETE"))
         same(c.source, c.restored(seen))
-    adopted = c.home / ".boxbackup/state.json"
-    assert adopted.read_bytes() == archive.read_bytes()
-    c.run("backup --verify-inventory", (digest, "0" * 64), status=1, has="Inventory does not match", lacks="password:")
-    seen = c.run("backup --verify-inventory", (digest, hashlib.sha256(adopted.read_bytes()).hexdigest()), *c.secrets(),
-                 has=("BACKUP COMPLETE", "Backup 2 "))
-    # The last value shown is the one to save.
-    assert seen.split("Inventory SHA-256: ")[-1][:64] == hashlib.sha256(adopted.read_bytes()).hexdigest()
+    assert c.records.read_bytes() == kept
+    c.saved[c.home] = value
+    c.backup(has=("BACKUP COMPLETE", "Backup 2 "))
     # The saved copy is now one backup behind.
-    c.run("recover", path, right, *c.secrets(), status=1, has=("no record of", "Verified recovery"))
-    c.home = first
+    c.run("recover", *steps[:-2], status=1, has=("no record of", "Verified recovery"))
+
+
+def changed_inventory(c):
+    """Records that something else changed are never accepted, and never get a new valid value."""
+    c.start()
+    c.backup()
+    c.backup()
+    good, value = c.records.read_bytes(), c.saved[c.home]
+    state = c.state()
+    renamed = [dict(row, time="2020-01-01 10:00") for row in state["snapshots"]]
+    for changed in (dict(state, snapshots=state["snapshots"][:-1]), dict(state, snapshots=renamed)):
+        c.records.write_text(json.dumps(changed))
+        altered = c.records.read_bytes()
+        c.run("backup", c.proof(), status=1, has="not the SHA-256", lacks="password:")
+        c.run("check", *c.secrets(), has="FULL CHECK COMPLETE", lacks="Inventory SHA-256")
+        assert c.records.read_bytes() == altered and c.saved[c.home] == value
+        c.run("records", ("just saved: ", value), status=1, has="not the SHA-256")
+    c.records.write_bytes(good)
+    c.backup(has="Backup 3 ")
 
 
 def second_mac(c):
@@ -268,36 +301,42 @@ def second_mac(c):
     c.backup()
     c.backup()
     c.home = first
-    c.backup(("to stop: ", "MINE"), has=("Backup 4 ", "BACKUP COMPLETE"))
-    seen = c.run("list", *c.secrets(), lacks="no record of")
-    assert seen.count("may be INCOMPLETE") == 2, seen
+    c.backup(("to stop: ", "MINE"), has=("Newest backup so far: Backup 3 ", "Backup 4 ", "BACKUP COMPLETE"))
+    c.run("list", *c.secrets(), lacks=("no record of", "NOT CONFIRMED", "INCOMPLETE"))
     c.backup(has="Backup 5 ", lacks="no record of")
 
 
 def sample_interrupted(c):
-    """A finished upload stays recorded, with its unread files, if the check after it is cut off."""
+    """If the check after an upload is cut off, that backup is known but not called complete."""
     c.start()
     c.backup()
     locked = c.source / "Trips/locked.txt"
     locked.write_text("secret")
     locked.chmod(0)
-    terminal = c.begin("backup", *c.secrets())
+    terminal = c.begin("backup", c.proof(), *c.secrets())
     terminal.expect("downloading a 1 GB sample")
     os.write(terminal.fd, b"\x03")
-    terminal.finish()
+    c.finish(terminal)
     assert terminal.status == 130 and len(c.state()["snapshots"]) == 3
-    c.run("list", *c.secrets(), has="INCOMPLETE, 1 unread", lacks="no record of")
-    c.run("restore", *c.secrets(), NEWEST, status=1, has="missing some files")
+    assert "locked.txt" in (c.home / ".boxbackup/unread.txt").read_text()
+    c.run("list", *c.secrets(), has="NOT CONFIRMED", lacks="no record of")
+    c.run("check", *c.secrets(), has=("NOTE: the newest backup is marked NOT CONFIRMED", "FULL CHECK COMPLETE"))
+    c.run("restore", *c.secrets(), ("number you want: ", ""), status=1, has="The newest complete one is 1.")
     locked.chmod(0o600)
-    c.backup(has="Backup 3 ", lacks=("no record of", "INCOMPLETE"))
+    # The last saved value is from before that run. Its backup has to be confirmed.
+    c.backup(("to stop: ", "MINE"), has=("from before the last backup", "Backup 3 ", "BACKUP COMPLETE"))
+    c.backup(has="Backup 4 ", lacks=("no record of", "before the last"))
 
 
 def old_records(c):
     c.start()
     c.backup()
-    old = (c.home / ".boxbackup/state.json").read_bytes()
+    old, value = c.records.read_bytes(), c.saved[c.home]
     c.backup()
-    (c.home / ".boxbackup/state.json").write_bytes(old)
+    # The person forgot to save the last value, or put back older records with the value that fits them.
+    c.saved[c.home] = value
+    c.backup(("to stop: ", ""), status=1, has=("from before the last backup", "Nothing was changed"))
+    c.records.write_bytes(old)
     c.run("restore", *c.secrets(), NEWEST, ("for everything: ", "/Trips"), ("own disk: ", c.spare.name),
           has=("no record of", "RESTORE COMPLETE"))
     c.backup(("to stop: ", ""), status=1, has="Nothing was changed")
@@ -309,70 +348,222 @@ def interrupted(c):
     c.start()
     c.backup()
     random_file(c.source / "large.bin", 400_000_000)
+    mine = ()
     for way in ("killed", "network", "control-c"):
         enough = c.stored() + 40_000_000
-        terminal = c.begin("backup", *c.secrets())
+        terminal = c.begin("backup", c.proof(), *c.secrets(), *mine)
         terminal.expect("Backing up.")
         end = time.time() + 40
         while c.stored() < enough and time.time() < end:
             terminal.read(.02)
         if way == "killed":
-            os.kill(terminal.pid, signal.SIGKILL)
-            subprocess.run(["pkill", "-KILL", "-f", "backup --json.*" + c.source.name])
+            os.killpg(terminal.pid, signal.SIGKILL)
         elif way == "network":
             c.server.down()
             time.sleep(2)
             c.server.up()
         else:
             os.write(terminal.fd, b"\x03")
-        seen = terminal.finish()
+        seen = c.finish(terminal)
         if way == "control-c":
             assert terminal.status == 130 and "interrupted" in seen, seen[-2000:]
         else:
             assert terminal.status != 0 or "BACKUP COMPLETE" in seen, seen[-2000:]
-        c.run("list", *c.secrets(), has="Backup 1 ")
+        seen = c.run("list", *c.secrets(), has="Backup 1 ")
+        # If the upload had just finished, the next backup asks about it.
+        unsaved = b.digest(c.records.read_bytes()) != c.saved[c.home] or "no record of" in seen
+        mine = [("to stop: ", "MINE")] * unsaved
         # Make sure there is something left to upload for the next way of interrupting.
         random_file(c.source / "large.bin", 400_000_000)
-    seen = c.backup(has="BACKUP COMPLETE")
+    seen = c.backup(*mine, has="BACKUP COMPLETE")
     c.run("check", *c.secrets(), has="FULL CHECK COMPLETE")
     seen = c.run("restore", *c.secrets(), NEWEST, ALL, ("own disk: ", c.spare.name))
     same(c.source, c.restored(seen))
 
 
+def flip_a_byte(path):
+    path.chmod(0o600)
+    data = bytearray(path.read_bytes())
+    data[len(data) // 2] ^= 1
+    path.write_bytes(data)
+
+
 def interrupted_check(c):
     c.start()
     c.backup()
+    c.run("check --continue", *c.secrets(), status=1, has="no recent interrupted check")
     terminal = c.begin("check", *c.secrets())
     terminal.expect("Part 2 of 3")
     os.write(terminal.fd, b"\x03")
-    terminal.finish()
+    c.finish(terminal)
     assert terminal.status == 130
-    c.run("check", *c.secrets(), has=("Continuing at part 2", "FULL CHECK COMPLETE"), lacks="Part 1 of 3")
-    # The connection drops after the last part. Nothing is downloaded a second time.
+    c.run("check --continue", *c.secrets(), has=("Part 1 of 3 was read on", "Part 3 of 3: down", "IN SEVERAL RUNS"),
+          lacks=("Part 1 of 3: down", "FULL CHECK COMPLETE"))
+    # The connection drops after the last part. Then stored data is damaged.
     terminal = c.begin("check", *c.secrets())
     terminal.expect("Part 3 of 3")
     terminal.expect("no errors were found")
     c.server.down()
-    terminal.finish()
+    c.finish(terminal)
     c.server.up()
     assert terminal.status == 1, terminal.seen[-2000:]
-    c.run("check", *c.secrets(), has=("Every part was already checked", "FULL CHECK COMPLETE"), lacks="Part 3 of 3")
-    # Parts checked long ago don't count.
     path = c.home / ".boxbackup/check.json"
-    ids = sorted(item["id"] for item in c.state()["snapshots"])
-    path.write_text(json.dumps(dict(repository=c.state()["repository"], ids=ids, parts=3, started="2020-01-01", next=4)))
-    c.run("check", *c.secrets(), has=("Part 1 of 3", "FULL CHECK COMPLETE"))
+    note = path.read_text()
+    flip_a_byte(max((p for p in c.store.rglob("*") if p.is_file()), key=lambda p: p.stat().st_size))
+    c.settle()
+    c.run("check --continue", *c.secrets(), has=("IN SEVERAL RUNS", "were not read again"),
+          lacks=("FULL CHECK COMPLETE", "downloading and checking"))
+    # Notes that are too old, impossible or about other backups don't count.
+    for old, new in ((str(b.datetime.date.today()), "2020-01-01"), (str(b.datetime.date.today()), "2999-01-01"),
+                     ('"1"', '"0"'), ('"ids": [', '"ids": ["x", ')):
+        assert old in note
+        path.write_text(note.replace(old, new))
+        c.run("check --continue", *c.secrets(), status=1, has="no recent interrupted check")
+    # A full check reads everything again, whatever was noted, and forgets the notes when it finds damage.
+    path.write_text(note)
+    c.run("check", *c.secrets(), status=1, has="DAMAGED: ", lacks="FULL CHECK COMPLETE")
+    assert not path.exists()
 
 
 def unread(c):
+    """Every Mac can see that a backup is incomplete, and none restores it without saying so."""
     c.start()
     locked = c.source / "Trips/locked.txt"
     locked.write_text("secret")
+    c.backup(has=("BACKUP COMPLETE", "Backup 1 "))
     locked.chmod(0)
-    c.backup(status=3, has=("INCOMPLETE", "Trips/locked.txt", "Backup 1 "))
+    c.backup(status=3, has=("INCOMPLETE", "Trips/locked.txt", "Backup 2 "), lacks="BACKUP COMPLETE")
+    first = c.home
     c.run("list", *c.secrets(), has="INCOMPLETE, 1 unread")
+    c.forget_mac()
+    login = ("sub1: ", LOGIN)
+    c.run("restore", login, *c.secrets(), ("number you want: ", ""), status=1,
+          has=("not known to be complete", "The newest complete one is 1."))
+    seen = c.run("restore", login, *c.secrets(), ("number you want: ", "2"), ALL, ("own disk: ", c.spare.name),
+                 has=("FILES MAY BE MISSING", "marked INCOMPLETE, 1 unread"), lacks="RESTORE COMPLETE")
+    assert not (c.restored(seen) / "Trips/locked.txt").exists()
+    assert (c.restored(seen) / "Trips/Day One.txt").read_text() == "hello"
+    seen = c.run("restore", login, *c.secrets(), ("number you want: ", "1"), ALL, ("own disk: ", c.spare.name),
+                 has="RESTORE COMPLETE", lacks="MAY BE MISSING")
+    assert (c.restored(seen) / "Trips/locked.txt").read_text() == "secret"
+    c.run("reconnect", login, ("from now on: ", c.source.name), *c.secrets(), ("to stop: ", "MATCHES"),
+          has="INCOMPLETE, 1 unread")
+    c.run("restore", *c.secrets(), ("number you want: ", ""), status=1, has="not known to be complete")
+    # If the note stored with a backup is deleted, the backup doesn't count as complete either.
+    box = c.box()
+    for row in json.loads(box.restic("snapshots", "--json", "--no-lock", "--tag", "status")):
+        b.run([str(TOOLS / "rclone"), "deletefile", "secret:restic/snapshots/" + row["id"]], box.env)
+    c.settle()
+    assert c.run("list", *c.secrets()).count("NOT CONFIRMED") == 2
+    c.home = first
     locked.chmod(0o600)
-    c.backup(has=("BACKUP COMPLETE", "Backup 2 "), lacks="no record of")
+    c.backup(has=("BACKUP COMPLETE", "Backup 3 "), lacks="no record of")
+    c.run("restore", *c.secrets(), NEWEST, ("for everything: ", "/Trips"), ("own disk: ", c.spare.name),
+          has="RESTORE COMPLETE")
+
+
+def ssh_keys(c):
+    """Someone who had the password has added SSH keys. They are reported and switched off."""
+    main = Server(c.work, MAIN, c.pw["Main"], c.store)
+    c.others.append(main)
+    c.servers[MAIN] = (main.port, main.pin)
+    steps = (("u123456: ", MAIN), ("Main password: ", c.pw["Main"]))
+    c.run("keys", *steps, has="NO SSH KEYS", lacks=("Crypt", "DISABLE"))
+    c.start()
+    for folder in (c.store, c.store / b.FOLDER):
+        (folder / ".ssh").mkdir()
+        (folder / ".ssh/authorized_keys").write_text("ssh-ed25519 AAAA someone")
+    c.settle()
+    c.backup(has=("WARNING: this login also accepts SSH keys", "BACKUP COMPLETE"))
+    both = (" .ssh/authorized_keys", f" {b.FOLDER}/.ssh/authorized_keys")
+    c.run("keys", *steps, ("to stop: ", ""), status=1, has=(*both, "Nothing was changed"))
+    c.run("keys", *steps, ("to stop: ", "DISABLE"), has=(*both, "NO SSH KEYS"))
+    for folder in (c.store, c.store / b.FOLDER):
+        name, = (p.name for p in (folder / ".ssh").iterdir())
+        assert name.startswith("disabled-"), name
+    c.settle()
+    c.run("keys", *steps, has="NO SSH KEYS", lacks="DISABLE")
+    c.backup(has="Backup 2 ", lacks="SSH keys")
+
+
+def comparing(c):
+    """The comparison finds every kind of difference, and nothing else."""
+    odd = c.source / "Trips/$HOME `id` !! \"x\""
+    odd.mkdir()
+    (odd / "caf\u00e9.txt").write_text("one form")
+    (c.source / "Trips/.TemporaryItems").mkdir()
+    (c.source / "Trips/.TemporaryItems/kept.txt").write_text("not only at the top")
+    (c.source / ".TemporaryItems").mkdir(exist_ok=True)
+    (c.source / "link").symlink_to("Trips/Day One.txt")
+    (c.source / "broken link").symlink_to("nowhere")
+    (c.source / "Trips/._not a companion").write_text("x")
+    attribute(c.source / "Trips/Day One.txt", "blue")
+    copy = c.spare / "copy"
+    shutil.copytree(c.source, copy, symlinks=True, ignore=shutil.ignore_patterns(*(set(b.SKIPPED) - {".TemporaryItems"})))
+    shutil.rmtree(copy / ".TemporaryItems")
+    (copy / "Trips/.DS_Store").write_text("Finder")
+    attribute(copy / "Trips/Day One.txt", "blue")
+    target = f"{c.spare.name}/copy"
+
+    def result(**expected):
+        return c.run("compare", ("the originals: ", c.source.name), ("the copy: ", target), **expected)
+    result(has="SAME. All 7 files", lacks="DIFFERENT")
+    # The same folders can be given as full paths.
+    c.run("compare", ("the originals: ", str(c.source) + "/"), ("the copy: ", str(copy)), has="SAME. ")
+    first = copy / "Trips/Day One.txt"
+    when = first.stat().st_mtime
+
+    def change(act, undo, *has):
+        act()
+        result(status=3, has=("DIFFERENT. Found 1 ", *has), lacks="SAME")
+        undo()
+        os.utime(first, (when, when))
+    nested = copy / "Trips/.TemporaryItems/kept.txt"
+    change(nested.unlink, lambda: shutil.copy2(c.source / "Trips/.TemporaryItems/kept.txt", nested),
+           "missing in the copy: ", ".TemporaryItems/kept.txt")
+    change(lambda: (first.write_text("hellO"), os.utime(first, (when, when))), lambda: first.write_text("hello"),
+           "different contents: ")
+    change(lambda: os.utime(first, (1e9, 1e9)), lambda: None, "different modification date: ")
+    change(lambda: attribute(first, "red"), lambda: attribute(first, "blue"), "different tags or attributes: ")
+    link = copy / "link"
+    change(lambda: (link.unlink(), link.symlink_to("big.bin")), lambda: (link.unlink(), link.symlink_to("Trips/Day One.txt")),
+           "a link to a different place: ")
+    change(lambda: (link.unlink(), link.write_text("hello")), lambda: (link.unlink(), link.symlink_to("Trips/Day One.txt")),
+           "a different kind of item: ")
+    change(lambda: (copy / "new").mkdir(), (copy / "new").rmdir, "only in the copy: ")
+    if os.getuid():
+        change(lambda: first.chmod(0), lambda: first.chmod(0o600), "can't be read ")
+        change(lambda: (copy / "Trips/.TemporaryItems").chmod(0), lambda: (copy / "Trips/.TemporaryItems").chmod(0o700),
+               "can't be read ")
+    result(has="SAME. ")
+    (copy / "Trips/._not a companion").unlink()
+    (c.source / "Trips/not a companion").write_text("y")
+    shutil.copy2(c.source / "Trips/not a companion", copy / "Trips")
+    result(status=3, has="missing in the copy: ")
+    c.run("compare", ("the originals: ", c.source.name), ("the copy: ", c.source.name + "/Trips"), status=1,
+          has="two separate folders")
+    c.run("compare", ("the originals: ", "Not Connected"), status=1, has="No drive named")
+    c.run("compare", ("the originals: ", c.source.name), ("the copy: ", c.spare.name + "/nope"), status=1, has="no folder")
+    for folder in ("empty", "empty too"):
+        (c.spare / folder).mkdir()
+    c.run("compare", ("the originals: ", c.spare.name + "/empty"), ("the copy: ", c.spare.name + "/empty too"), status=1,
+          has="no files here to compare")
+
+
+def capitals(c):
+    """Names that differ only in capitals are never merged silently."""
+    c.volumes.remove(c.source)
+    c.source = c.volumes.make("Case " + c.work.name[-6:], True)
+    (c.source / "Photo.JPG").write_text("one")
+    (c.source / "photo.jpg").write_text("another")
+    c.start()
+    c.backup()
+    c.run("restore", *c.secrets(), NEWEST, ALL, ("own disk: ", c.spare.name), status=1, has="can't hold both")
+    assert not list(c.spare.glob("Restored-*"))
+    c.volumes.remove(c.spare)
+    c.spare = c.volumes.make("Case Spare " + c.work.name[-6:], True)
+    seen = c.run("restore", *c.secrets(), NEWEST, ALL, ("own disk: ", c.spare.name), has="RESTORE COMPLETE")
+    same(c.source, c.restored(seen))
 
 
 def attacked(c):
@@ -385,7 +576,9 @@ def attacked(c):
     gone = c.state()["snapshots"][-1]["id"]
     b.run([str(TOOLS / "rclone"), "deletefile", "secret:restic/snapshots/" + gone], box.env)
     c.settle()
+    before = c.records.read_bytes()
     c.backup(status=1, has=("gone from Hetzner", gone[:8], "Stopped before changing anything"))
+    assert c.records.read_bytes() == before
     c.run("list", *c.secrets(), has=("gone from Hetzner", "Backup 1 "))
     c.run("check", *c.secrets(), status=1, has="backups are missing")
     seen = c.run("restore", *c.secrets(), NEWEST, ("for everything: ", "/Trips"), ("own disk: ", c.spare.name),
@@ -405,17 +598,15 @@ def damaged(c):
     c.backup(has="Backup 2 ")
     # Stored data is altered.
     pack = max((p for p in folder.rglob("*") if p.is_file()), key=lambda p: p.stat().st_size)
-    pack.chmod(0o600)
-    data = bytearray(pack.read_bytes())
-    data[len(data) // 2] ^= 1
-    pack.write_bytes(data)
+    flip_a_byte(pack)
     c.settle()
     began = time.time()
     c.run("check", *c.secrets(), status=1, has=("DAMAGED: ", "Data stored at Hetzner is damaged"))
     assert time.time() - began < 60, "Damage was reported too slowly"
-    c.backup(status=1, has="Data stored at Hetzner is damaged")
+    c.backup(status=1, has="Data stored at Hetzner is damaged", lacks="Inventory SHA-256:")
+    c.run("list", *c.secrets(), has="NOT CONFIRMED")
     # Everything that isn't damaged can still be restored.
-    terminal = c.begin("restore", *c.secrets(), NEWEST, ALL, ("own disk: ", c.spare.name))
+    terminal = c.begin("restore", *c.secrets(), ("number you want: ", "3"), ALL, ("own disk: ", c.spare.name))
     terminal.expect("then continuing")
     time.sleep(3)
     os.write(terminal.fd, b"\x03")
@@ -445,12 +636,12 @@ def damaged(c):
     c.forget_mac()
     c.run("rescue", *steps, has="RESTORE COMPLETE", lacks="an older or different one")
     # Later this Mac has a newer backup elsewhere. The old box can still be opened.
-    records = c.home / ".boxbackup/state.json"
-    records.write_text(json.dumps(dict(
-        format=1, login="u7-sub1", source=str(c.source), uuid="other", repository="a" * 64, checked=None,
-        snapshots=[dict(id="b" * 64, time="", kind="drive")])))
-    records.chmod(0o600)
-    c.run("rescue", *steps, has=("an older or different one", "RESTORE COMPLETE"))
+    c.records.write_text(json.dumps(dict(
+        format=1, login="u7-sub1", source=str(c.source), uuid="other", repository="a" * 64,
+        snapshots=[dict(id="b" * 64, time="2026-01-01 10:00", kind="drive")])))
+    c.records.chmod(0o600)
+    c.run("rescue", *steps[:7], ("to stop: ", ""), status=1, has=("an older or different one", "Nothing was changed"))
+    c.run("rescue", *steps[:7], ("to stop: ", "OTHER"), *steps[7:], has="RESTORE COMPLETE")
     assert before == sorted(str(p) for p in c.store.rglob("*")), "rescue changed something"
 
 
@@ -496,54 +687,49 @@ def wrong_passwords(c):
 def damaged_records(c):
     c.start()
     c.backup()
-    path = c.home / ".boxbackup/state.json"
-    good = c.state()
-    broken = [dict(good, **change) for change in (dict(checked="soon"), dict(login="u1"), dict(source="/tmp/x"),
-              dict(repository="x"), dict(snapshots=good["snapshots"] * 2), dict(snapshots=[{}]))]
+    path, good = c.records, c.state()
+    row = good["snapshots"][0]
+    broken = [dict(good, **change) for change in (dict(login="u1"), dict(source="/tmp/x"), dict(uuid=None),
+              dict(repository="x"), dict(snapshots=good["snapshots"] * 2), dict(snapshots=[{}]),
+              dict(snapshots=[dict(row, time="\x1b[31m")]), dict(snapshots=[dict(row, kind="other")]))]
     for text in ["", "{", '{"format": 1}', "[]", "null", "\u00e9"] + [json.dumps(state) for state in broken]:
         path.write_text(text)
         c.run("backup", status=1, has=("records in", "Your backup is not affected"))
     path.rename(path.with_name("damaged.json"))
     c.run("reconnect", ("sub1: ", LOGIN), ("from now on: ", c.source.name), *c.secrets(), ("to stop: ", "MATCHES"),
           has="RECONNECTED")
-    (c.home / ".boxbackup/check.json").write_text("{")
+    # The other small files are replaced, even if they are links. What a link points to stays as it is.
+    outside = c.work / "outside"
+    for name in ("check.json", "checked.txt", "status.txt", "before.json"):
+        outside.write_text("{")
+        (c.home / ".boxbackup" / name).unlink(missing_ok=True)
+        (c.home / ".boxbackup" / name).symlink_to(outside)
+    c.run("check --continue", *c.secrets(), status=1, has="no recent interrupted check")
     c.run("check", *c.secrets(), has=("Part 1 of 3", "FULL CHECK COMPLETE"))
+    c.backup(has="Backup 2 ")
+    assert outside.read_text() == "{"
+    lock = c.home / ".boxbackup/lock"
+    lock.unlink()
+    lock.symlink_to(outside)
+    c.run("backup", status=1, has="this Mac reported a problem")
 
 
 def guide_commands(c):
-    """Run the commands printed in the guide, changing only names, places and the server."""
-    pages = Path(__file__).resolve().parents[1]
+    """Run the commands that RECOVERY.md prints for a restore without boxbackup, changing only the server and places."""
     c.start()
     c.backup()
-    seen = c.run("restore", *c.secrets(), NEWEST, ALL, ("own disk: ", c.spare.name))
-    compare = [body for _, body in docs.blocks((pages / "README.md").read_text()) if body.startswith("diff")][-1]
-    for old, new in (("/Volumes/NAME", c.source), ("/Volumes/Second Copy/Restored-ab12cd34", c.restored(seen))):
-        assert old in compare
-        compare = compare.replace(old, str(new))
-
-    def differences():
-        return subprocess.run(["zsh", "-fc", compare], capture_output=True, text=True, env=dict(os.environ, LC_ALL="C"))
-    done = differences()
-    assert (done.returncode, done.stdout, done.stderr) == (0, "", ""), done
-    changed = c.restored(seen) / "Trips/Day One.txt"
-    changed.write_text("other")
-    assert "differ" in differences().stdout
-    changed.unlink()
-    assert "Only in" in differences().stdout
-
-    recovery = (pages / "RECOVERY.md").read_text()
-    manual = [body for language, body in docs.blocks(recovery) if language == "zsh"]
+    everything = docs.blocks((Path(__file__).resolve().parents[1] / "RECOVERY.md").read_text())
+    clean, = [body for _, body in everything if body.startswith("env -i")]
+    manual = [body for language, body in everything if language == "zsh"]
     assert len(manual) == 4
-    chosen_id = c.state()["snapshots"][-1]["id"][:8]
+    chosen, target = c.state()["snapshots"][-1]["id"], str(c.spare.parent) + "/"
     c.forget_mac()
-    zsh = Terminal([shutil.which("zsh"), "-f", "-i"], c.env())
-    answers = [[("username: ", LOGIN)], [(f"{n} password: ", c.pw[n]) for n in ("Access", "Crypt", "Salt")],
-               [("password for repository: ", c.pw["Restic"])], [("Backup ID: ", chosen_id), ("password for repository: ", c.pw["Restic"])]]
-    results = (c.server.pin, "", chosen_id, "Summary: Restored")
-    for body, replies, result in zip(manual, answers, results):
+    settings = dict(c.env(), RCLONE_CONFIG_HETZNER_TYPE="local", RESTIC_REPOSITORY="elsewhere", RESTIC_PASSWORD="wrong")
+    zsh = Terminal([shutil.which("zsh"), "-f", "-i"], settings)
+
+    def paste(body, *replies, result):
         for old, new in (("/Library/BoxBackup/tools", TOOLS), ("$LOGIN.your-storagebox.de", "127.0.0.1"),
-                         ("-p 23", f"-p {c.server.port}"), ("PORT=23", f"PORT={c.server.port}"),
-                         ("/Volumes/SOURCE", c.source), ("/Volumes/TARGET", c.spare)):
+                         ("-p 23", f"-p {c.server.port}"), ("PORT=23", f"PORT={c.server.port}"), ("/Volumes/", target)):
             body = body.replace(old, str(new))
         time.sleep(.5)
         # Terminal sends pasted text like this.
@@ -551,10 +737,30 @@ def guide_commands(c):
         for prompt, reply in replies:
             zsh.answer(prompt, reply)
         zsh.expect(result)
-    time.sleep(.5)
+        return zsh.seen[zsh.at:]
+    paste(clean, result="% ")
+    # The server is not the one the page expects. Then none of the later blocks does anything.
+    paste(manual[0], ("username: ", LOGIN), result="verified: NO, stop here")
+    before = len(zsh.seen)
+    paste(manual[1], result="% ")
+    paste(manual[2], result="% ")
+    paste(manual[3], ("Backup ID: ", "x"), ("Path in the backup: ", "/x"), ("Drive to restore to: ", c.spare.name), result="% ")
+    paste("echo still-here", result="\nstill-here")
+    assert not any(f"{word} password: " in zsh.seen[before:] for word in b.NAMES) and "for repository" not in zsh.seen[before:]
+    assert not list(c.spare.glob("Restored-*"))
+    paste(manual[0].replace(b.PIN, c.server.pin), ("username: ", LOGIN), result="verified: yes")
+    paste(manual[1], *[(f"{n} password: ", c.pw[n]) for n in ("Access", "Crypt", "Salt")], result="% ")
+    restic = ("password for repository: ", c.pw["Restic"])
+    paste(manual[2], restic, result=chosen[:8])
+    paste(manual[3], ("Backup ID: ", chosen[:8]), ("Path in the backup: ", str(c.source)),
+          ("Drive to restore to: ", c.spare.name), restic, result="Summary: Restored")
+    zsh.expect("% ")
+    paste("exit", result="% ")
+    paste("echo left:$RCLONE_CONFIG_SECRET_TYPE:", result="left::")
     os.write(zsh.fd, b"exit\n")
     zsh.finish()
-    manual, = [p for p in c.spare.glob("Restored-*") if p != c.restored(seen)]
+    assert "unread-0" in zsh.seen and "of-" + chosen[:20] in zsh.seen, "the page explains how to see completeness"
+    manual, = c.spare.glob("Restored-*")
     same(c.source, manual)
 
 
@@ -577,15 +783,27 @@ def setup_interrupted(c):
     terminal.expect("Restoring to")
     os.kill(terminal.pid, signal.SIGKILL)
     terminal.finish()
-    records = c.home / ".boxbackup/state.json"
-    records.write_text(json.dumps(dict(c.state(), repository=None)))
-    files = sorted((p for p in (second / "backup").rglob("*") if p.is_file()), key=lambda p: p.stat().st_mtime)
-    for path in files[1:]:
-        path.unlink()
-    c.settle()
+    c.records.write_text(json.dumps(dict(c.state(), repository=None)))
+    box = c.box()
+    box.env["RCLONE_CONFIG_SECRET_REMOTE"] = str(second / "backup")
+    shutil.copytree(second / "backup", c.work / "whole")
+
+    def left(kept):
+        shutil.rmtree(second / "backup")
+        shutil.copytree(c.work / "whole", second / "backup")
+        b.run([str(TOOLS / "rclone"), "delete", "secret:restic", "--filter", "- " + kept], box.env)
+        c.settle()
+        return [p.name for p in (second / "backup").rglob("*") if p.is_file()]
+    # Anything that is not certainly such a leftover stays where it is.
+    for kept in ("/config", "/snapshots/**"):
+        assert len(left(kept)) == 1
+        c.run("start", ("continue: ", "NEW"), *c.secrets(), status=1, lacks="SETUP COMPLETE")
+        assert not list(second.glob(".unfinished-*")), kept
+    files = left("/keys/**")
+    assert len(files) == 1
     c.run("start", ("continue: ", "NEW"), *c.secrets(), has="SETUP COMPLETE")
     aside, = second.glob(".unfinished-*")
-    assert [p.name for p in aside.rglob("*") if p.is_file()] == [files[0].name], "the unfinished backup was not kept"
+    assert [p.name for p in aside.rglob("*") if p.is_file()] == files, "the unfinished backup was not kept"
     c.backup(has="Backup 1 ")
 
 
@@ -614,8 +832,8 @@ def drive_replaced(c):
     name = c.source.name
     c.volumes.replace(c)
     assert c.source.name == name
-    c.run("backup", ("to stop: ", ""), status=1, has="Nothing was changed")
-    c.run("backup", ("to stop: ", "REPLACED"), *c.secrets(), has="Backup 2 ")
+    c.run("backup", c.proof(), ("to stop: ", ""), status=1, has="Nothing was changed")
+    c.run("backup", c.proof(), ("to stop: ", "REPLACED"), *c.secrets(), has="Backup 2 ")
     c.backup(has="Backup 3 ", lacks="not the drive")
 
 
@@ -624,7 +842,7 @@ class FakeVolumes:
         self.base = base / "Volumes"
         self.base.mkdir()
 
-    def make(self, name):
+    def make(self, name, case_sensitive=False):
         path = self.base / name
         path.mkdir()
         (self.base / ("." + name)).write_text(secrets.token_hex(8))
@@ -656,9 +874,9 @@ class MacVolumes:
         self.used = {}
         self.uuids = {}
 
-    def make(self, name):
-        password = b.new_password("Drive")
-        subprocess.run(["diskutil", "apfs", "addVolume", self.container, "APFS", name, "-stdinpassphrase"],
+    def make(self, name, case_sensitive=False):
+        password, kind = b.new_password("Drive"), "Case-sensitive APFS" if case_sensitive else "APFS"
+        subprocess.run(["diskutil", "apfs", "addVolume", self.container, kind, name, "-stdinpassphrase"],
                        input=password.encode(), check=True, stdout=subprocess.DEVNULL)
         drive = b.find_volume(name)
         info = b.describe_volume(drive)
@@ -678,6 +896,7 @@ class MacVolumes:
     def remove(self, drive):
         """macOS allows only a limited number of volumes at a time."""
         uuid = self.uuids[drive.name]
+        assert b.describe_volume(uuid)["APFSContainerReference"] == self.container
         for _ in range(8):
             done = subprocess.run(["diskutil", "apfs", "deleteVolume", uuid], capture_output=True, text=True)
             # diskutil can report an error although the volume is gone.
@@ -691,10 +910,10 @@ class MacVolumes:
 
 
 # The slowest come first, so they overlap with the rest.
-SCENARIOS = (interrupted, setup_interrupted, inventory_recovery, second_mac, sample_interrupted, routine, new_mac,
-             wrong_passwords, attacked, finding, damaged, old_records, restore_choices,
-             lost_mac, drive_replaced, unread, interrupted_check, typed_from_paper, wrong_answers,
-             damaged_records, protected, guide_commands)
+SCENARIOS = (interrupted, setup_interrupted, comparing, changed_inventory, inventory_recovery, unread, second_mac,
+             sample_interrupted, interrupted_check, routine, ssh_keys, new_mac, wrong_passwords, attacked, finding,
+             damaged, old_records, restore_choices, capitals, lost_mac, drive_replaced, damaged_records,
+             typed_from_paper, wrong_answers, protected, guide_commands)
 
 
 def attempt(scenario, base, volumes):

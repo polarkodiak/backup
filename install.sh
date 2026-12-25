@@ -14,7 +14,7 @@ SUM_RESTIC_DOWNLOAD=0962c515acd9fb6937a658e9d8505200f72a6a0c6a2d334c0290b8002377
 SUM_RCLONE_DOWNLOAD=f8a11796fca19cf93e8f2ea9975c63ce976b48975af3f3ccf734441479eac292
 SUM_RESTIC=9263cc41641f056b32a09ac133974bed8359d3310d2f42f9e9e46b19760d80bf
 SUM_RCLONE=51a57a38e5f45fab1ab3e0b90f97674b3d66180719bc89018ace9b99d78761f5
-SUM_BOXBACKUP=b45fe9b1b91e67eb57f6084e86f2f41d79f84fc569c6414c9d77ba4964c8f1ca
+SUM_BOXBACKUP=650a7abf81a689846690db33491c5375156115722087230c2540d4405017c7cf
 
 stop() { printf '\nSTOP: %s\n' "$1" >&2; exit 1; }
 matches() { [ "$(shasum -a 256 "$2" | cut -d ' ' -f 1)" = "$1" ] || stop "$3 is not the expected file. Nothing was started. Download this guide again."; }
@@ -42,10 +42,9 @@ matches "$SUM_RESTIC_DOWNLOAD" "$work/restic.bz2" "The restic download"
 matches "$SUM_RCLONE_DOWNLOAD" "$work/rclone.zip" "The rclone download"
 if [ ! -e "$here/offline" ] && [ "${1:-}" = "--save-downloads" ]; then
     # The folder gets its name only when both files in it are complete.
-    rm -rf "$here/offline-unfinished"
-    mkdir "$here/offline-unfinished"
-    cp "$work/restic.bz2" "$work/rclone.zip" "$here/offline-unfinished/"
-    mv "$here/offline-unfinished" "$here/offline"
+    saved=$(mktemp -d "$here/offline-unfinished.XXXXXXXX")
+    cp "$work/restic.bz2" "$work/rclone.zip" "$saved/"
+    mv "$saved" "$here/offline"
 fi
 bunzip2 "$work/restic.bz2"
 unzip -q -j "$work/rclone.zip" "rclone-v$RCLONE-osx-arm64/rclone" -d "$work"
@@ -55,6 +54,8 @@ for path in "$PLACE" "$PLACE/tools" "$PLACE/tools/restic" "$PLACE/tools/rclone" 
     [ ! -L "$path" ] || stop "Unexpected link at $path."
 done
 sudo install -d -o root -g wheel -m 755 "$PLACE" "$PLACE/tools"
+# An access control list could let someone else write there.
+sudo chmod -N "$PLACE" "$PLACE/tools"
 # Verify root-owned copies before switching any executable into use.
 stage=$(sudo mktemp -d "$PLACE/.stage.XXXXXXXX")
 sudo chmod 755 "$stage"

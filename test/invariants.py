@@ -1,7 +1,8 @@
-"""Fast tests for failure conditions that depend on timing or mixed history."""
+"""Fast tests for conditions that depend on timing, or that a test server can't produce."""
 import contextlib
 import io
 import json
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -11,62 +12,136 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import b
 
 
-def row(i):
-    return dict(id=str(i)*64, paths=["/Volumes/Test"], tags=["drive"],
-                time=f"2026-01-0{i}T10:00:00Z")
+def row(i, **changes):
+    return dict(dict(id=str(i)*64, paths=["/Volumes/Test"], tags=["drive"], hostname="boxbackup", unread=0,
+                     time=f"2026-01-0{i}T10:00:00Z"), **changes)
 
 
 A, B, C = map(row, (1, 2, 3))
 
 
-class Consistency(unittest.TestCase):
-    def test_concurrent_changes(self):
-        # Every backup that restic finished is recorded, but not called complete if anything is odd.
-        for after, count, final in (([B], 1, [B]), ([A, B, C], 1, [A, B, C]),
-                                    ([A, B], 0, [A, B]), ([A, B], 1, [B])):
-            state = dict(source="/Volumes/Test", uuid="drive", snapshots=[b.entry(A)])
-            box = Mock()
-            box.backup.return_value = (dict(snapshot_id=B["id"], total_files_processed=count), {})
-            box.snapshots.side_effect = [{x["id"]: x for x in group} for group in (after, final)]
-            box.visible.return_value = 0
-            with patch.object(b, "needed_state", return_value=state), patch.object(b, "save") as save, \
-                 patch.object(b, "inspect_volume", return_value="drive"), patch.object(b, "stay_awake"), \
-                 patch.object(b, "open_box", return_value=(box, {A["id"]: A})), \
-                 contextlib.redirect_stdout(io.StringIO()) as output:
-                with self.assertRaises(b.Stop):
-                    b.backup()
-                save.assert_called_once()
-                self.assertEqual([x["id"] for x in state["snapshots"]], [A["id"], B["id"]])
-                self.assertNotIn("BACKUP COMPLETE", output.getvalue())
+def rows(*group):
+    return {x["id"]: x for x in group}
 
-    def test_incomplete_default(self):
-        with patch("builtins.input", return_value=""), self.assertRaises(b.Stop):
-            b.choose_and_restore(Mock(), {A["id"]: A}, dict(snapshots=[b.entry(A, 1)]))
+
+def quiet():
+    return contextlib.redirect_stdout(io.StringIO())
+
+
+class Backup(unittest.TestCase):
+    def attempt(self, listings, new=B, count=1, checked=0):
+        """Run a backup against made-up answers. Returns what it printed, recorded and confirmed."""
+        state = dict(source="/Volumes/Test", uuid="drive", snapshots=[b.entry(A)])
+        box = Mock()
+        box.backup.return_value = (dict(snapshot_id=new["id"], total_files_processed=count, files_new=1, files_changed=0,
+                                        total_bytes_processed=1, data_added=1), {})
+        box.snapshots.side_effect = [rows(*group) for group in listings]
+        box.visible.return_value = checked
+        with patch.object(b, "proven_state", return_value=state), patch.object(b, "save"), \
+             patch.object(b, "inspect_volume", return_value="drive"), patch.object(b, "stay_awake"), \
+             patch.object(b, "case_sensitive", return_value=False), patch.object(b, "show_inventory"), \
+             patch.object(b, "last_check", return_value=None), \
+             patch.object(b, "open_box", return_value=(box, rows(A))), quiet() as output:
+            try:
+                b.backup()
+                stopped = False
+            except b.Stop:
+                stopped = True
+        self.assertEqual(stopped, "BACKUP COMPLETE" not in output.getvalue())
+        return stopped, [x["id"] for x in state["snapshots"]], box.confirm.called
+
+    def test_good(self):
+        self.assertEqual(self.attempt([[A, B], [A, B]]), (False, [A["id"], B["id"]], True))
+
+    def test_odd(self):
+        """What restic finished is recorded, but it is never confirmed or called complete if anything is odd."""
+        for listings, count, checked in (([[B]], 1, 0), ([[A, B, C]], 1, 0), ([[A, B]], 0, 0), ([[A, B]], 1, 1)):
+            self.assertEqual(self.attempt(listings, count=count, checked=checked), (True, [A["id"], B["id"]], False))
+
+    def test_odd_at_the_end(self):
+        for last in ([B], [A, B, C], [A, dict(B, unread=None)], [A, dict(B, unread=2)]):
+            self.assertEqual(self.attempt([[A, B], last])[:2], (True, [A["id"], B["id"]]))
+
+    def test_someone_elses(self):
+        for change in (dict(paths=["/Volumes/Other"]), dict(hostname="other"), dict(tags=["test"]), dict(tags=None)):
+            new = dict(B, **change)
+            self.assertEqual(self.attempt([[A, new], [A, new]], new=new), (True, [A["id"]], False))
+
+
+class Records(unittest.TestCase):
+    def test_unexpected_answers(self):
+        """Someone else's data is never accepted as this drive's backup."""
+        state = dict(source="/Volumes/Test", snapshots=[b.entry(A)])
+        for strange in (dict(B, paths=["/Volumes/Other"]), dict(B, tags=["test"]), dict(B, tags=None),
+                        dict(B, hostname="other")):
+            with patch("builtins.input", return_value="MINE"), quiet(), self.assertRaises(b.Stop):
+                _, extra = b.compare(state, rows(A, strange))
+                self.assertEqual(extra, [strange])
+                b.accept(state, extra)
+            self.assertEqual(len(state["snapshots"]), 1)
+
+    def test_order(self):
+        """The newest backup is the newest by date, in whatever order this Mac learned of them."""
+        self.assertEqual([x["id"][0] for x in b.numbered(rows(C, A, B)).values()], ["1", "2", "3"])
+        early, late = row(1, time="2026-01-01T23:30:00-05:00"), row(2, time="2026-01-02T01:00:00Z")
+        self.assertEqual([x["id"][0] for x in b.numbered(rows(early, late)).values()], ["2", "1"])
+
+    def test_notes(self):
+        """Only an exact note counts, and of two different ones the worse counts."""
+        def listed(*tags):
+            box = b.Box({}, "")
+            notes = [dict(row(5), id=f"{i:064x}", tags=t) for i, t in enumerate(tags)]
+            with patch.object(b.Box, "restic", return_value=json.dumps([row(1)] + notes)):
+                return box.snapshots()[A["id"]]["unread"]
+        of = "of-" + A["id"]
+        self.assertEqual(listed(["status", of, "unread-0"]), 0)
+        self.assertEqual(listed(["status", of, "unread-0"], ["status", of, "unread-3"]), 3)
+        for wrong in ([of, "unread-0"], ["status", of], ["status", of, "unread-0", "x"], ["status", "of-1", "unread-0"], None):
+            self.assertIsNone(listed(wrong))
+
+    def test_default_restore(self):
+        for unread in (1, None):
+            with patch("builtins.input", return_value=""), quiet(), self.assertRaises(b.Stop):
+                b.choose_and_restore(Mock(), rows(A, dict(B, unread=unread)), None)
 
     def test_gaps(self):
         box = Mock()
         box.restic.return_value = json.dumps([dict(snapshot=r["id"], matches=[dict(path="/Volumes/Test/x")])
                                               for r in (A, C)])
-        rows = {x["id"]: x for x in (A, B, C)}
-        with patch.object(b, "open_any", return_value=(box, rows)), patch.object(b, "load"), \
-             patch("builtins.input", return_value="x"), contextlib.redirect_stdout(io.StringIO()) as out:
+        with patch.object(b, "open_any", return_value=(box, rows(A, B, C))), patch.object(b, "load"), \
+             patch("builtins.input", return_value="x"), quiet() as out:
             b.find()
         self.assertIn("backups 1, 3", out.getvalue())
 
-    def test_unexpected_answers(self):
-        """Someone else's data is never accepted as this drive's backup."""
-        state = dict(source="/Volumes/Test", snapshots=[b.entry(A)])
-        for strange in (dict(B, paths=["/Volumes/Other"]), dict(B, tags=["test"]), dict(B, tags=None)):
-            with patch("builtins.input", return_value="MINE"), patch.object(b, "save") as save, \
-                 contextlib.redirect_stdout(io.StringIO()), self.assertRaises(b.Stop):
-                b.compare(state, {A["id"]: A, B["id"]: strange}, writing=True)
-            save.assert_not_called()
 
-    def test_digest(self):
-        with patch("builtins.input", return_value=b.hashlib.sha256(b"original").hexdigest()):
-            b.verify_inventory(b"original")
-            with self.assertRaises(b.Stop):
-                b.verify_inventory(b"changed")
+class Connection(unittest.TestCase):
+    def test_clipboard(self):
+        """It is cleared however the password questions end."""
+        for ending in (KeyboardInterrupt, EOFError, b.Stop("x")):
+            with patch.object(b, "check_tools"), patch.object(b, "check_versions"), \
+                 patch.object(b, "verified_key", return_value="k"), patch.object(b.subprocess, "run", return_value=Mock(stdout=b"")), \
+                 patch.object(b, "ask_password", side_effect=["access", ending]), \
+                 patch.object(b, "clear_clipboard") as clear, quiet(), self.assertRaises(BaseException):
+                b.connect("u1-sub1")
+            clear.assert_called_once()
+
+    def test_unreadable_keys(self):
+        """A folder that hides SSH keys is not mistaken for one without any."""
+        for status, expected in ((3, []), (1, None)):
+            with patch.object(b.Box, "listing", side_effect=subprocess.CalledProcessError(status, ["rclone"])):
+                self.assertEqual(b.Box({}, "").login_keys(), expected)
+
+    def test_access_lists(self):
+        info = Mock(st_uid=0, st_mode=0o100755)
+        for listing, fine in ((b"-rwxr-xr-x  1 root  wheel  1 Jan  1 10:00 /Library/x\n", True),
+                              (b"-rwxr-xr-x+ 1 root  wheel  1 Jan  1 10:00 /Library/x\n 0: group:everyone deny delete\n", True),
+                              (b"-rwxr-xr-x+ 1 root  wheel  1 Jan  1 10:00 /Library/x\n 0: user:x allow write\n", False)):
+            with patch.object(b.Path, "lstat", return_value=info), patch.object(b.os.path, "lexists", return_value=True), \
+                 patch.object(b.Path, "is_symlink", return_value=False), patch.object(b.subprocess, "check_output", return_value=listing):
+                if fine:
+                    b.check_tools()
+                else:
+                    self.assertRaises(b.Stop, b.check_tools)
 
 
 if __name__ == "__main__":

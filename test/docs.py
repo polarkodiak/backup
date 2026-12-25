@@ -62,6 +62,7 @@ def main():
     for title in re.findall(r"'([A-Z][\w ]+)' in\s+\"?\s*\"?RECOVERY", code):
         assert title in headings(recovery), f"RECOVERY.md has no section {title}"
     joined = re.sub(r'"\s*\n\s*f?"', "", code)
+    joined = joined.replace("\\n", " ")
     outside = ("command not found", "invalid active", "Operation not permitted", "disk quota exceeded",
                "API rate limit exceeded")
     for row in re.findall(r"^\| (`.*?) \|", recovery, re.M):

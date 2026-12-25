@@ -1,6 +1,7 @@
 """Check the installed program on a disposable Mac: protection, drives, passwords and updates."""
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -8,7 +9,7 @@ import unicodedata
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import Terminal, b
-from scenarios import MacVolumes
+from scenarios import MacVolumes, attribute
 
 if sys.platform != "darwin" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
     sys.exit("This test runs only on GitHub's disposable Macs.")
@@ -39,6 +40,11 @@ def installed():
         subprocess.run(f"sudo {change} {PLACE}/tools/rclone", shell=True, check=True)
         refuses("unprotected", b.check_tools)
         subprocess.run(f"sudo {undo} {PLACE}/tools/rclone", shell=True, check=True)
+    person = shell("id -un").strip()
+    for place in (PLACE, PLACE / "tools", PLACE / "tools/rclone"):
+        shell(f"sudo chmod +a 'user:{person} allow write' {place}")
+        refuses("access control list", b.check_tools)
+        shell(f"sudo chmod -N {place}")
     b.check_tools()
     print("PASS installation and its protection")
 
@@ -55,7 +61,7 @@ def ordinary_use():
         seen = terminal.finish()
         assert terminal.status == 0 and seen.index("\033[?1049h") < seen.index("Main1-") < seen.index("\033[?1049l")
         words = [word for word in seen.split() if "1-" in word and word.count("-") == 14]
-        assert len(words) == 6, words
+        assert len(words) == len(b.NAMES) == 7, words
         for name, word in zip(b.NAMES, words):
             assert b.understood(name, word) == word and len(word) <= 128
             assert any(c.isupper() for c in word) and any(c.islower() for c in word) and any(c.isdigit() for c in word)
@@ -93,11 +99,43 @@ def drives():
     print("PASS encrypted drives and 270-bit drive passwords")
 
 
+def foreign_drive():
+    """A copy from a drive in another format, like the one that step 4 makes, is compared correctly."""
+    with tempfile.TemporaryDirectory() as folder:
+        name = "Old " + os.urandom(3).hex()
+        image = Path(folder) / "old.dmg"
+        subprocess.run(["hdiutil", "create", "-size", "64m", "-fs", "ExFAT", "-volname", name, str(image)],
+                       check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(["hdiutil", "attach", "-nobrowse", str(image)], check=True, stdout=subprocess.DEVNULL)
+        old, new, env = b.VOLUMES / name, Path(folder) / "new", dict(HOME=folder, PATH="/usr/bin:/bin", TERM="xterm")
+        try:
+            (old / "Trips").mkdir()
+            (old / "Trips/caf\u00e9.txt").write_text("hello")
+            attribute(old / "Trips/caf\u00e9.txt", "blue")
+            assert (old / "Trips/._caf\u00e9.txt").exists(), list((old / "Trips").iterdir())
+            shutil.copytree(old, new, ignore=shutil.ignore_patterns("._*", *b.SKIPPED))
+            attribute(new / "Trips/caf\u00e9.txt", "blue")
+
+            def compare(status, text):
+                terminal = Terminal([str(PLACE / "boxbackup"), "compare"], env)
+                terminal.answer("the originals: ", name)
+                terminal.answer("the copy: ", str(new.resolve()))
+                seen = terminal.finish()
+                assert terminal.status == status and text in seen, seen
+                return seen
+            assert "1 companion files" in compare(0, "SAME. All 1 files")
+            attribute(new / "Trips/caf\u00e9.txt", "red")
+            compare(3, "different tags or attributes: ")
+        finally:
+            subprocess.run(["hdiutil", "detach", "-force", str(old)], check=False, stdout=subprocess.DEVNULL)
+    print("PASS comparison with a drive in another format")
+
+
 def updates():
-    """Start from old versions and run the guide's own update commands."""
+    """Start from old versions and run the update commands. The guide must print exactly these."""
+    commands = [f"sudo {PLACE}/tools/restic self-update", f"sudo {PLACE}/tools/rclone selfupdate"]
     guide = (Path(__file__).resolve().parents[1] / "README.md").read_text()
-    commands = [line.strip() for line in guide.splitlines() if line.strip().startswith("sudo /Library")]
-    assert len(commands) == 2, commands
+    assert [line.strip() for line in guide.splitlines() if line.strip().startswith("sudo /Library")] == commands
     with tempfile.TemporaryDirectory() as work:
         shell("curl -fsSL https://github.com/restic/restic/releases/download/v0.19.0/restic_0.19.0_darwin_arm64.bz2"
               " | bunzip2 > restic && curl -fsSLO https://downloads.rclone.org/v1.70.0/rclone-v1.70.0-osx-arm64.zip"
@@ -115,5 +153,5 @@ def updates():
     print("PASS updates of restic and rclone")
 
 
-for test in (installed, ordinary_use, drives, updates):
+for test in (installed, ordinary_use, drives, foreign_drive, updates):
     test()

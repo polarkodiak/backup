@@ -11,20 +11,21 @@ Do the steps in order and finish each one before starting the next. If you see s
 ## How your files are protected
 
 - **Encrypted twice on your Mac.** restic encrypts your files with AES-256. rclone then encrypts the result again with XSalsa20-Poly1305 and a different 256-bit key. Hetzner receives only unreadable data with unreadable names.
-- **Passwords stronger than 256 bits.** boxbackup makes each password from 270 random bits. It refuses any password that it didn't make.
+- **Passwords stronger than 256 bits.** boxbackup makes each password from 270 random bits. It refuses anything that doesn't have the exact form of such a password.
 - **Passwords never saved by boxbackup.** It asks for them each time and passes them on in memory only.
 - **The server is checked first.** If it can't prove it is Hetzner, no password is sent.
 - **Old backups stay.** boxbackup can't delete or replace backup data. If someone with your storage password does, Hetzner's own read-only snapshots can bring it back.
+- **An incomplete backup says so.** Whether every file could be read is stored with each backup, so any Mac can see it.
 
 [SECURITY.md](SECURITY.md) explains the design, its limits and what was tested.
 
 ## What you need
 
 - Your Mac and the external drive with your files.
-- An empty external drive, larger than the space your files use. It becomes your offline copy, `Second Copy`. Everything on it will be erased.
+- An empty external drive, **at least twice as large** as the space your files use. It becomes your offline copy, `Second Copy`. Everything on it will be erased. It needs twice the space because you never delete the old copy before a new one next to it has proven itself.
 - One more empty external drive, only if yours is not APFS (Encrypted) yet. Look in Disk Utility, as in [step 4](#step-4-encrypt-your-drives). Your files move to it, and your old drive stays untouched.
 - A small USB stick for a copy of your backup records. It will be erased.
-- Paper, a pen and four envelopes.
+- Paper, a pen and four envelopes. A notebook for your backup record.
 - A phone with an authenticator app.
 - Time. At an upload speed of 100 Mbit/s, 1 TB takes about a day. You can interrupt it and continue later.
 
@@ -56,10 +57,10 @@ Do the steps in order and finish each one before starting the next. If you see s
    cd ~/Downloads/backup-main
    ```
 
-5. Check the installer. The answer must be exactly `install.sh: OK`. If it isn't, stop, delete the folder and the ZIP, and download again.
+5. Check the installer. The answer must be exactly `install.sh: OK`. If it isn't, stop, delete the folder and the ZIP, and download again. This detects a damaged download. If someone you trust, such as an auditor, gave you the installer's SHA-256 separately, it must also be the same as the one in this command.
 
    ```sh
-   echo "300b0856c2768eea01e0784525d13230c969960e92ddc3b96c891a8f79b0cb98  install.sh" | shasum -a 256 -c
+   echo "2ad2d968a83e7351aa4b8beacd54f5d6d103fb71326ad8cb545467e2ab2a0a11  install.sh" | shasum -a 256 -c
    ```
 
 6. Install. Type your Mac login password when asked. Nothing appears as you type.
@@ -80,8 +81,8 @@ Do the steps in order and finish each one before starting the next. If you see s
 
 Do this alone, with no screen sharing, and not in view of a camera.
 
-1. Take four sheets of paper. Label two of them **Sheet 1** and two of them **Sheet 2**.
-2. Run this. It shows six passwords once.
+1. Take four sheets of paper. Label two of them **Sheet 1: opens my files** and two of them **Sheet 2: logs in to Hetzner**.
+2. Run this. It shows seven passwords once.
 
    ```sh
    boxbackup passwords
@@ -94,17 +95,18 @@ Do this alone, with no screen sharing, and not in view of a camera.
    | 1 | Crypt | Opens the outer encryption, together with Salt |
    | 1 | Salt | Opens the outer encryption, together with Crypt |
    | 1 | Restic | Opens the inner encryption |
+   | 1 | Drive | Unlocks the drive you back up and the USB stick `Records` |
+   | 1 | Copy | Unlocks `Second Copy`, your offline copy |
    | 2 | Main | Logs in to the whole Storage Box |
    | 2 | Access | Logs in to this backup only |
-   | 2 | Drive | Unlocks your external drives |
 
    The letters i, l, o and u are never used after the first hyphen. So `0` is always zero and `1` is always one.
 
-4. If you want to paste passwords for everyday backups, also save them in your password manager now. A password manager that syncs is only as strong as its own master password. To stay at 256 bits throughout, use only the paper.
+4. If you want to paste passwords for everyday backups, also save them in your password manager now, except **Copy**, which you need only every three months. A password manager that syncs is only as strong as its own master password. To stay at 256 bits throughout, use only the paper.
 5. Compare every sheet with the screen once more. Then press Return to erase the screen.
-6. Add the FileVault recovery key from step 1 to both copies of Sheet 2.
+6. Add the FileVault recovery key from step 1 to both copies of Sheet 1.
 
-**If you lose both copies of Sheet 1, nobody can open your backup.** Not you, not Hetzner.
+**If you lose both copies of Sheet 1 and have no other copy of its passwords, nobody can open your backup.** Not you, not Hetzner.
 
 ## Step 4. Encrypt your drives
 
@@ -114,34 +116,38 @@ Open **Disk Utility** and choose **View > Show All Devices**. In the sidebar, cl
 
 ### If it says APFS (Encrypted)
 
-1. [Erase the second drive](#erase-a-drive-and-encrypt-it) and name it `Second Copy`.
+1. [Erase the empty drive](#erase-a-drive-and-encrypt-it) and name it `Second Copy`. Use the **Copy** password.
 2. Keep the current password of your own drive for now. You change it in step 8, once other copies of your files exist.
 
 ### If it says anything else
 
 Your files are not encrypted, or are in a format boxbackup doesn't accept. Don't erase or convert this drive. Move to a new one:
 
-1. [Erase the second drive](#erase-a-drive-and-encrypt-it). Give it a simple name, such as `Family Photos`. It becomes your main drive.
+1. [Erase an empty drive](#erase-a-drive-and-encrypt-it). Give it a simple name, such as `Family Photos`, and use the **Drive** password. It becomes your main drive.
 2. Connect both drives. In Finder, open the old one, show hidden files with **Shift-Command-period**, and press **Command-A**, then **Command-C**. Open the new one and press **Command-V**. Wait until copying finishes.
-3. Compare every file on both drives. Replace `OLD` and `NEW` with the names in Finder, and keep the quotation marks. This can take hours.
+3. Compare every file on both drives. This can take hours and changes nothing.
 
    ```sh
-   diff -rq -x .DS_Store -x .Spotlight-V100 -x .fseventsd -x .Trashes -x .TemporaryItems -x .DocumentRevisions-V100 "/Volumes/OLD" "/Volumes/NEW"
+   boxbackup compare
    ```
 
-   If it prints nothing and `%` returns, the contents of all files match. To make sure, run `echo $?` right after it. The answer must be `0`. A line starting with `Only in /Volumes/OLD` names something that wasn't copied. Copy it and compare again. To see names that start with a dot in Finder, press **Shift-Command-period**.
+   At `Drive or folder with the originals`, type the old drive's name. At `Drive or folder with the copy`, type the new drive's name.
 
-4. Unplug the old drive and keep it untouched until step 8.
+4. Wait for `SAME`. If it says `DIFFERENT`, see [The copy is different](RECOVERY.md#the-copy-is-different).
+5. Unplug the old drive. Keep it untouched until you have finished step 8.
 
 ### Erase a drive and encrypt it
 
+**Erase only a drive that holds nothing you need.** If it holds the only copy, or the only other copy, of any file, stop and use a different drive. This is also true after an attack, a loss or damage.
+
 1. **Unplug every other external drive.** This stops you from erasing the wrong one.
-2. In Disk Utility choose **View > Show All Devices**. Under **External**, click the top line of the drive, which usually shows its maker. Check that the capacity is right. **Everything on it will be deleted.**
-3. Click **Erase**. Enter a name without any of the characters `/ \ * ? [ ]`.
-4. For **Scheme** choose **GUID Partition Map**. For **Format** choose **APFS (Encrypted)**. If the original is case-sensitive, choose **APFS (Case-sensitive, Encrypted)** to preserve distinct names.
-5. Enter the **Drive** password from Sheet 2 twice, exactly as written, and click **Choose**. Leave the hint empty.
-6. Click **Erase**, then **Done**.
-7. Eject the drive, unplug it and connect it again. Unlock it by typing the Drive password from paper. Leave **Remember this password in my keychain** off. If the password is refused, compare both copies of Sheet 2, correct the wrong one and erase the drive again.
+2. Open the drive in Finder once more and make sure that you need nothing on it.
+3. In Disk Utility choose **View > Show All Devices**. Under **External**, click the top line of the drive, which usually shows its maker. Check that the capacity is right. **Everything on it will be deleted.**
+4. Click **Erase**. Enter a name without any of the characters `/ \ * ? [ ]`.
+5. For **Scheme** choose **GUID Partition Map**. For **Format** choose **APFS (Encrypted)**. If the drive with your files is case-sensitive, choose **APFS (Case-sensitive, Encrypted)** for the new main drive and for `Second Copy`.
+6. Enter the password from Sheet 1 twice, exactly as written, and click **Choose**. For the drive you back up and for `Records`, use **Drive**. For `Second Copy` and any other offline copy, use **Copy**. Leave the hint empty.
+7. Click **Erase**, then **Done**.
+8. Eject the drive, unplug it and connect it again. Unlock it by typing the password from paper. Leave **Remember this password in my keychain** off. If the password is refused, compare both copies of Sheet 1, correct the wrong one and erase the drive again.
 
 ## Step 5. Set up the Storage Box
 
@@ -182,50 +188,64 @@ Never use the Storage Box over FTP. It would send the password without encryptio
    | Type NEW to continue | `NEW` |
    | Access, Crypt, Salt and Restic password | **Type them from the first copy of your sheets. Don't paste.** |
 
-   Nothing appears while you type a password. Capitals, spaces and hyphens don't matter here. Typing from paper proves that your handwriting works: two extra characters in each password reveal mistakes.
+   Nothing appears while you type a password. Capitals, spaces and hyphens don't matter here. Typing from paper proves that your handwriting works. Two extra characters in each password reveal almost every mistake at once. The rest show up when the login or the test fails.
 
-   If a password is refused, compare both copies of the sheet and correct the wrong one. If neither works, press **Control-C** and run `boxbackup passwords` again. Copy only the password you need from the new set and cross out the old one. For Access, also set the new one at Hetzner with **Reset Password** for the sub-account. Then run `boxbackup start` again. This is safe now, because nothing is backed up yet.
+   If a password is refused, or Hetzner refuses the login, compare both copies of the sheet and correct the wrong one. If neither works, press **Control-C** and run `boxbackup passwords` again. Copy only the password you need from the new set and cross out the old one. For Access, also set the new one at Hetzner with **Reset Password** for the sub-account. Then run `boxbackup start` again. This is safe now, because nothing is backed up yet.
 
-4. Wait for `SETUP COMPLETE`. boxbackup has now encrypted a test file, uploaded it, downloaded it, decrypted it and compared it. It has also confirmed both encryption layers on every file at Hetzner. Your own files are not backed up yet. Do [Save your inventory](#save-your-inventory) now.
+4. Wait for `SETUP COMPLETE`. boxbackup has now encrypted a test file, uploaded it, downloaded it, decrypted it and compared it. It has also confirmed both encryption layers on every file at Hetzner. Your own files are not backed up yet. [Save your inventory](#save-your-inventory) now.
 
 ### Save your inventory
 
-The inventory is this Mac's list of your backups. A saved copy lets you prove later that nobody removed or changed one, even if this Mac is lost. It holds no passwords, but it names your Storage Box and your drive, so don't publish it.
+The inventory is this Mac's list of your backups. Its value, a long number called `Inventory SHA-256`, proves later that nobody changed the list. A saved copy proves that no backup is missing, even if this Mac is lost. Neither holds a password, but the list names your Storage Box and your drive, so don't publish it.
+
+The first time only, [erase the USB stick and encrypt it](#erase-a-drive-and-encrypt-it). Name it `Records` and use the **Drive** password. If the drive you back up still has an older password, that's fine.
 
 Do this whenever boxbackup shows a line starting with `Inventory SHA-256`:
 
-1. Save the last value shown, 64 characters, in your password manager or in your paper record. Replace the previous one.
-2. In Finder press **Shift-Command-G**, enter `~/.boxbackup` and press Return. Copy `state.json` to your USB stick, into a new folder named after the date. Eject the stick and keep it unplugged. The first time, [erase and encrypt it](#erase-a-drive-and-encrypt-it) and name it `Records`.
+1. Save the 64 characters with today's date in your password manager, or by hand on paper. Not only on this Mac. Keep the older values too.
+2. Connect and unlock `Records`. Then run:
+
+   ```sh
+   boxbackup records
+   ```
+
+3. Enter the value **from where you saved it**, not from the Terminal window. This proves that you saved it correctly. Type `Records` as the drive.
+4. Wait for `INVENTORY SAVED`. Eject the stick and keep it unplugged.
 
 To use the copy, see [Verified recovery](RECOVERY.md#verified-recovery).
 
 ## Step 7. Make the first backup
 
-1. Quit every app that uses the drive, such as Photos. Connect the Mac to power and keep the lid open.
-2. Start the backup. At `Inventory SHA-256 from separate record`, enter the value you saved after setup. This proves that nothing changed this Mac's records since then. If macOS asks whether Terminal may access files on a removable volume, click **Allow**.
+1. Quit every app that uses the drive, such as Photos. A file that changes during the backup may be saved half old and half new. Connect the Mac to power and keep the lid open.
+2. Start the backup. At `The last Inventory SHA-256 you saved`, enter the value from step 6. If macOS asks whether Terminal may access files on a removable volume, click **Allow**.
 
    ```sh
-   boxbackup backup --verify-inventory
+   boxbackup backup
    ```
 
-3. Wait for `BACKUP COMPLETE`. Copy the line below it, starting with `Backup 1`, into a paper record. [Save your inventory](#save-your-inventory). If the backup is interrupted, run the same command again. It continues where it stopped. If it then refuses your saved value, see [Inventory does not match](RECOVERY.md#inventory-does-not-match).
+3. Wait for `BACKUP COMPLETE`. Copy the line below it, starting with `Backup 1`, into your paper record. Then [save your inventory](#save-your-inventory). If the backup is interrupted, run the same command again. It continues where it stopped.
 4. Download and check everything that is now stored:
 
    ```sh
    boxbackup check
    ```
 
-5. Wait for `FULL CHECK COMPLETE`, then save your inventory again. If the check is interrupted, run it again. It keeps finished parts.
+5. Wait for `FULL CHECK COMPLETE`. If the check is interrupted, you can read only the missing parts with the command below. It ends with `CHECK FINISHED IN SEVERAL RUNS`, which is good enough here.
+
+   ```sh
+   boxbackup check --continue
+   ```
+
 6. In Hetzner Console, open **Snapshots** and create a manual snapshot. Hetzner never deletes manual snapshots by itself.
 
 ## Step 8. Prove that you can restore
 
-A backup counts only once you have restored it.
+A backup counts only once you have restored it. Until the end of this step, don't erase or change any drive that holds your files.
 
 1. Get `Second Copy` ready:
    - **If your drive was already APFS (Encrypted)**, you made `Second Copy` in step 4.
-   - **If you moved your files to a new drive in step 4**, keep the old drive unplugged and untouched. [Erase the other empty drive](#erase-a-drive-and-encrypt-it) and name it `Second Copy`.
-2. Connect the drive you back up and `Second Copy`, and unlock both. Restore everything:
+   - **If you moved your files to a new drive in step 4**, keep the old drive unplugged and untouched. [Erase the other empty drive](#erase-a-drive-and-encrypt-it), name it `Second Copy` and use the **Copy** password.
+2. Connect and unlock `Second Copy`. Restore everything:
 
    ```sh
    boxbackup restore
@@ -236,16 +256,18 @@ A backup counts only once you have restored it.
    - Type `Second Copy` as the drive to restore to.
 
 3. Wait for `RESTORE COMPLETE`. The last line shows the new folder, for example `/Volumes/Second Copy/Restored-ab12cd34`.
-4. Compare it with your drive. Replace `NAME` with your drive's name and `Restored-ab12cd34` with your folder's name.
+4. Eject `Second Copy`, connect it again and unlock it. Also connect the drive you back up. Then compare every file:
 
    ```sh
-   diff -rq -x .DS_Store -x .Spotlight-V100 -x .fseventsd -x .Trashes -x .TemporaryItems -x .DocumentRevisions-V100 "/Volumes/NAME" "/Volumes/Second Copy/Restored-ab12cd34"
+   boxbackup compare
    ```
 
-   If it prints nothing and `echo $?` right after it answers `0`, every file is identical. A line ending in `No such file or directory` is only a link to something that no longer exists. Open a few files, and a photo library if you have one, to see for yourself.
+   - For the originals, type the name of the drive you back up.
+   - For the copy, type `Second Copy/` and the folder's name, for example `Second Copy/Restored-ab12cd34`.
 
-5. If your own drive was already encrypted before you started, give it the new password now. In Disk Utility, click its name and choose **File > Change Password**. Enter the old password, then **Drive** from Sheet 2, exactly as written. Eject the drive, connect it again and unlock it from paper. If that fails, your files are safe on `Second Copy` and at Hetzner.
-6. Wait until the next day. In Hetzner Console under **Snapshots**, check that an automatic snapshot exists. Then rehearse the worst case, in which someone deleted the backup:
+5. Wait for `SAME`. If it says `DIFFERENT`, see [The copy is different](RECOVERY.md#the-copy-is-different). Then open some files of every kind in the new folder, and a photo library if you have one.
+6. If your own drive was already encrypted before you started, give it the new password now. In Disk Utility, click its name and choose **File > Change Password**. Enter the old password, then **Drive** from Sheet 1, exactly as written. Eject the drive, connect it again and unlock it from paper. If that fails, your files are safe on `Second Copy` and at Hetzner.
+7. Wait until the next day. In Hetzner Console under **Snapshots**, check that an automatic snapshot exists. Then rehearse the worst case, in which someone deleted the backup. This is only practice, so leave automatic snapshots on.
 
    ```sh
    boxbackup rescue
@@ -257,8 +279,13 @@ A backup counts only once you have restored it.
    - For the path, enter one small folder, for example `/Trips`.
    - Restore to `Second Copy` and wait for `RESTORE COMPLETE`.
 
-7. In Finder, copy the `backup-main` folder from Downloads to `Second Copy`, including its `offline` folder, so that you can install boxbackup even without GitHub. Then eject and unplug `Second Copy`. It is now your offline copy. Keep it in another building if you can.
-8. Put each sheet in its own envelope. Keep Sheet 1 and Sheet 2 apart, and keep the two copies of each sheet in two different buildings. Add a printout of [RECOVERY.md](RECOVERY.md) to each copy of Sheet 2.
+8. In Finder, copy the `backup-main` folder from Downloads to `Second Copy`, including its `offline` folder, so that you can install boxbackup even without GitHub. A Mac that has never had Apple's command line tools still needs the internet once to get them. Then eject and unplug `Second Copy`. It is now your offline copy. Keep it in another building if you can.
+9. Put each sheet in its own envelope and hide or lock them away:
+   - Keep the two copies of each sheet in two different buildings.
+   - Keep Sheet 1 and Sheet 2 apart.
+   - **Never keep Sheet 1 with a drive.** It unlocks the drives, so whoever finds both can read your files.
+   - Add a printout of [RECOVERY.md](RECOVERY.md) to each copy of Sheet 2.
+10. If you moved your files to a new drive in step 4, the old drive still holds them. Unless it was encrypted, anyone who finds it can read them. Lock it away as an extra copy. Erasing it later doesn't reliably remove every trace, so never sell it or give it away.
 
 You are done.
 
@@ -266,11 +293,25 @@ You are done.
 
 | When | Do this |
 | --- | --- |
-| After important changes, and at least once a week | Connect the drive, quit apps that use it and run `boxbackup backup --verify-inventory`. Enter the last inventory value you saved. Copy the `Backup` line into your record and [save your inventory](#save-your-inventory). |
-| Every month | [Update the tools](#update-the-tools). In Hetzner Console, check that new automatic snapshots appear and that less than 75% of the space is used. Create a manual snapshot. When it is listed, delete the previous manual one. |
-| Every three months | Run `boxbackup check` and save your inventory. Restore everything to `Second Copy` and compare, as in step 8. If there isn't enough space for a second folder, delete the older `Restored-…` folder first, but only after `FULL CHECK COMPLETE`. |
+| After important changes, and at least once a week | Connect the drive, quit apps that use it and run `boxbackup backup`. Enter the last inventory value you saved. Copy the `Backup` line into your record and [save your inventory](#save-your-inventory). |
+| Every month | [Update the tools](#update-the-tools). In Hetzner Console, check that new automatic snapshots appear and that less than 75% of the space is used. After a `BACKUP COMPLETE`, create a manual snapshot. Keep at least the three newest manual ones. |
+| Every three months | [Renew the offline copy](#renew-the-offline-copy). |
 
 Weekly matters. boxbackup warns you if a backup has disappeared, but only when you run it. Automatic snapshots are kept for 10 to 40 days, depending on your plan. You need to notice a deletion before they are replaced.
+
+Back up from one Mac at a time. If a backup has disappeared or anything looks wrong, delete nothing, neither snapshots nor copies, and go to [RECOVERY.md](RECOVERY.md).
+
+### Renew the offline copy
+
+The old copy stays until the new one has proven itself. Never delete it first, even if space is short.
+
+1. Run `boxbackup backup` and wait for `BACKUP COMPLETE`.
+2. Run `boxbackup check` and wait for `FULL CHECK COMPLETE`. `CHECK FINISHED IN SEVERAL RUNS` is not enough here, because parts read earlier may have changed since.
+3. Connect and unlock `Second Copy`. If it has too little space for another full copy, stop. Use a larger empty drive, or an additional one, [erased and encrypted](#erase-a-drive-and-encrypt-it) with the **Copy** password.
+4. Restore everything and compare it, as in points 2 to 5 of [step 8](#step-8-prove-that-you-can-restore). You need `RESTORE COMPLETE` and then `SAME`.
+5. Open several files of every kind in the new folder, old ones and new ones. `SAME` means that the copy matches your drive. It can't tell whether the files on your drive are still good.
+6. Only now delete the oldest `Restored-…` folder, and only if you need the space.
+7. Eject and unplug the drive.
 
 ### Update the tools
 
@@ -288,7 +329,7 @@ sudo /Library/BoxBackup/tools/rclone selfupdate
 boxbackup list
 ```
 
-To update boxbackup itself, repeat [step 2](#step-2-install-boxbackup) with a new download, then run the commands above. Your records and your backup stay as they are. Don't run `boxbackup start` again.
+To update boxbackup itself, repeat [step 2](#step-2-install-boxbackup) with a new download. That also puts back the restic and rclone versions listed in the installer, so run the commands above afterwards. Your records and your backup stay as they are. Don't run `boxbackup start` again.
 
 ### What is not backed up
 
