@@ -90,13 +90,14 @@ def updates():
     commands = [line.strip() for line in guide.splitlines() if line.strip().startswith("sudo /Library")]
     assert len(commands) == 2, commands
     with tempfile.TemporaryDirectory() as work:
-        shell("curl -fsSL https://github.com/restic/restic/releases/download/v0.18.0/restic_0.18.0_darwin_arm64.bz2"
+        shell("curl -fsSL https://github.com/restic/restic/releases/download/v0.19.0/restic_0.19.0_darwin_arm64.bz2"
               " | bunzip2 > restic && curl -fsSLO https://downloads.rclone.org/v1.70.0/rclone-v1.70.0-osx-arm64.zip"
               " && unzip -q -j rclone-v1.70.0-osx-arm64.zip rclone-v1.70.0-osx-arm64/rclone"
               f" && sudo install -o root -g wheel -m 755 restic rclone {PLACE}/tools/", cwd=work)
     refuses("too old", b.check_versions, b.base_environment())
     for command in commands:
         # The token only avoids GitHub's limit on anonymous requests from shared machines.
+        # restic can use one since version 0.19.
         shell(command.replace("sudo ", "sudo --preserve-env=GITHUB_ACCESS_TOKEN "))
     b.check_tools()
     b.check_versions(b.base_environment())

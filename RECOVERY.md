@@ -126,6 +126,7 @@ First run the same command again. An interruption never harms what is already st
 | `is not APFS (Encrypted)` | See [step 4](README.md#step-4-encrypt-your-drives). |
 | `Operation not permitted` | In **System Settings > Privacy & Security > Files & Folders**, turn on **Removable Volumes** for Terminal. If that is already on, add Terminal under **Privacy & Security > Full Disk Access**. Then open a new Terminal window. |
 | `disk quota exceeded` | See [The Storage Box is getting full](#the-storage-box-is-getting-full). |
+| `API rate limit exceeded` | GitHub limits how often one internet connection can ask for updates. Wait an hour, then run the update again. |
 | `Setup was interrupted` | Run `boxbackup start` again. |
 | `already running in another window` | Wait for the other window to finish. |
 
