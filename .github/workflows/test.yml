@@ -1,0 +1,35 @@
+name: Test
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check the documentation
+        run: /usr/bin/python3 test/docs.py
+      - name: Install as the guide says
+        run: |
+          eval "$(grep -o 'echo ".*install.sh" | shasum -a 256 -c' README.md)"
+          sh install.sh
+      - name: Test the installed program, drives and updates
+        env:
+          BOXBACKUP: /Library/BoxBackup/boxbackup
+          GITHUB_ACCESS_TOKEN: ${{ github.token }}
+        run: /usr/bin/python3 test/mac.py
+      - name: Install again and run every scenario
+        env:
+          BOXBACKUP: /Library/BoxBackup/boxbackup
+        run: |
+          sh install.sh
+          /usr/bin/python3 test/scenarios.py
