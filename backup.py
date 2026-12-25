@@ -1230,7 +1230,10 @@ def compare_folders():
     stay_awake()
     done, found = dict(files=0, bytes=0, next=0, companions=0, foreign=foreign), []
     for problem, path in differences(one, two, done):
-        found.append(f"{problem}: {shown(path)}")
+        line = f"{problem}: {shown(path)}"
+        if line in found[-1:]:
+            continue  # On a Mac, neither the contents nor the tags of a protected folder can be read.
+        found.append(line)
         if len(found) <= 50:
             print("\r\033[K" + found[-1], flush=True)
     print("\r\033[K", end="")
