@@ -109,6 +109,8 @@ class Case:
     def close(self):
         for server in [self.server] + self.others:
             server.down()
+        for drive in (self.source, self.spare):
+            self.volumes.remove(drive)
 
 
 def same(one, two):
@@ -518,6 +520,9 @@ class FakeVolumes:
     def replace(self, case):
         (self.base / ("." + case.source.name)).write_text(secrets.token_hex(8))
 
+    def remove(self, drive):
+        pass
+
     def close(self):
         pass
 
@@ -550,6 +555,15 @@ class MacVolumes:
         subprocess.run(["diskutil", "apfs", "deleteVolume", str(case.source)], check=True, stdout=subprocess.DEVNULL)
         self.make(name)
         shutil.copytree(kept, case.source, dirs_exist_ok=True)
+
+    def remove(self, drive):
+        """macOS allows only a limited number of volumes at a time."""
+        for _ in range(5):
+            done = subprocess.run(["diskutil", "apfs", "deleteVolume", str(drive)], capture_output=True, text=True)
+            if not done.returncode:
+                return
+            time.sleep(1)
+        print(f"Could not remove {drive}: {done.stdout}{done.stderr}", flush=True)
 
     def close(self):
         subprocess.run(["hdiutil", "detach", "-force", self.disk], check=False, stdout=subprocess.DEVNULL)

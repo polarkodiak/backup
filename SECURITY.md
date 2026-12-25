@@ -43,6 +43,6 @@ No backup is perfectly secure. This one can't protect against:
 
 [`test/scenarios.py`](test/scenarios.py) runs the real program through a terminal, as a person would. It covers setup, backups, restores, a lost Mac, a replaced drive, crashes and dropped connections, wrong and mistyped passwords, a false server, deleted and damaged data, and recovery from read-only snapshots. [`test/docs.py`](test/docs.py) checks this documentation against the program. Both pass on Linux with the real restic and rclone and the same Python version that Apple ships.
 
-[The workflow](.github/workflows/test.yml) runs all of this on a Mac with Apple silicon at GitHub, with the real installer, encrypted virtual drives and tool updates. **It has not run yet.**
+[The workflow](.github/workflows/test.yml) runs all of this on a Mac with Apple silicon at GitHub, with the real installer, encrypted virtual drives and tool updates. See the [latest results](https://github.com/polarkodiak/boxbackup/actions/workflows/test.yml).
 
 **Not tested here:** a real Hetzner Storage Box, a physical drive and your own Mac. The rehearsals in [step 8](README.md#step-8-prove-that-you-can-restore) test exactly those. Do them before you rely on this backup.
