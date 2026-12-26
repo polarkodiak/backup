@@ -1,6 +1,5 @@
 #!/usr/bin/python3 -I
 """Independent, read-only recovery from the signed offline kit. No installed helper required."""
-import base64
 import bz2
 import getpass
 import hashlib
@@ -16,8 +15,7 @@ import tempfile
 import warnings
 import zipfile
 
-PIN = "SHA256:XqONwb1S0zuj5A1CDxpOSuD2hnAArV1A3wKY7Z3sdgM"
-PORT = 23
+VAULT_NAME = "Vault"
 VOLUMES = Path("/Volumes")
 FILES = {
     "restic.bz2": "0962c515acd9fb6937a658e9d8505200f72a6a0c6a2d334c0290b8002377dfb7",
@@ -62,8 +60,16 @@ def volume(path):
     return info["VolumeUUID"], os.pathconf(path, 11) == 1
 
 
-def hostname(login):
-    return login + ".your-storagebox.de"
+def disks(path):
+    def info(device):
+        return plistlib.loads(subprocess.check_output(["/usr/sbin/diskutil", "info", "-plist", str(device)]))
+    device = info(path)["DeviceIdentifier"]
+    tree = plistlib.loads(subprocess.check_output(["/usr/sbin/diskutil", "apfs", "list", "-plist"]))
+    containers = [c for c in tree["Containers"] if any(v["DeviceIdentifier"] == device for v in c["Volumes"])]
+    require(len(containers) == 1, "Unknown APFS container.")
+    found = {info(p["DeviceIdentifier"])["ParentWholeDisk"] for p in containers[0]["PhysicalStores"]}
+    require(found and all(info(d)["VirtualOrPhysical"] == "Physical" for d in found), "Use physical drives.")
+    return found
 
 
 def recover(tools):
@@ -72,7 +78,6 @@ def recover(tools):
     name = input("Absolute inventory file path, or SALVAGE without history verification: ").strip()
     records = None
     if name == "SALVAGE":
-        login = input("Storage Box sub-account username: ").strip()
         print("WARNING: history unverified. Disconnect the source. Use an empty case-sensitive encrypted drive.")
     else:
         path = Path(name)
@@ -82,17 +87,17 @@ def recover(tools):
                 "Inventory does not match.")
         records = json.loads(raw)
         require(records["format"] == 2 and hexid(records["repository"]), "Use a current inventory or SALVAGE.")
-        login = records["login"]
-    require(re.fullmatch(r"u[0-9]+-sub[0-9]+", login), "Invalid username.")
-    host = hostname(login)
-    scan = subprocess.check_output(["/usr/bin/ssh-keyscan", "-T", "15", "-p", str(PORT), "-t", "ed25519", host],
-                                   env=env, stderr=subprocess.DEVNULL)
-    keys = {f[2] for f in (line.split() for line in scan.decode().splitlines()) if len(f) == 3 and f[1] == "ssh-ed25519"}
-    require(len(keys) == 1, "Server identity not verified.")
-    key = keys.pop()
-    fingerprint = base64.b64encode(hashlib.sha256(base64.b64decode(key, validate=True)).digest()).decode().rstrip("=")
-    require("SHA256:" + fingerprint == PIN, "Server identity not verified.")
-    print("Server identity verified. Type all passwords exactly as written, including capitals and hyphens.")
+        require("login" not in records and hexid(records.get("vault")), "SSH disabled. Use a Vault inventory.")
+    vault = VOLUMES / VAULT_NAME
+    vault_uuid, sensitive = volume(vault)
+    require(sensitive and (not records or hashlib.sha256(vault_uuid.encode()).hexdigest() == records["vault"]),
+            "Wrong Vault drive.")
+    storage = vault / "BoxBackup" / "backup"
+    for item in (storage.parent, storage):
+        require(item.is_dir() and not item.is_symlink() and item.stat().st_dev == vault.stat().st_dev,
+                "Unexpected Vault directory.")
+    devices = disks(vault)
+    print("Type all passwords exactly as written, including capitals and hyphens.")
 
     def ask(label):
         text = getpass.getpass(label + " password: ")
@@ -103,12 +108,7 @@ def recover(tools):
         return subprocess.check_output([rclone, "obscure", "-"], input=ask(label), env=env).decode().strip()
 
     try:
-        env.update(RCLONE_CONFIG_HETZNER_TYPE="sftp", RCLONE_CONFIG_HETZNER_PORT=str(PORT),
-                   RCLONE_CONFIG_HETZNER_HOST=host, RCLONE_CONFIG_HETZNER_USER=login,
-                   RCLONE_CONFIG_HETZNER_HOST_KEYS="ssh-ed25519 " + key,
-                   RCLONE_CONFIG_HETZNER_HOST_KEY_ALGORITHMS="ssh-ed25519", RCLONE_CONFIG_HETZNER_SHELL_TYPE="none",
-                   RCLONE_CONFIG_HETZNER_DISABLE_HASHCHECK="true", RCLONE_CONFIG_HETZNER_PASS=obscure("Access"),
-                   RCLONE_CONFIG_SECRET_TYPE="crypt", RCLONE_CONFIG_SECRET_REMOTE="hetzner:backup",
+        env.update(RCLONE_CONFIG_SECRET_TYPE="crypt", RCLONE_CONFIG_SECRET_REMOTE=str(storage),
                    RCLONE_CONFIG_SECRET_FILENAME_ENCRYPTION="standard", RCLONE_CONFIG_SECRET_DIRECTORY_NAME_ENCRYPTION="true",
                    RCLONE_CONFIG_SECRET_NO_DATA_ENCRYPTION="false", RCLONE_CONFIG_SECRET_PASSWORD=obscure("Crypt"),
                    RCLONE_CONFIG_SECRET_PASSWORD2=obscure("Salt"))
@@ -120,7 +120,10 @@ def recover(tools):
     def run(*args):
         cmd = [restic, "-r", "rclone:secret:restic", "--no-lock", "--no-cache", "--password-file", "/dev/stdin",
                "-o", "rclone.program=" + rclone, "-o", "rclone.args=serve restic --stdio --append-only"]
-        return subprocess.check_output(cmd + list(args), env=env, input=password, stderr=subprocess.PIPE)
+        require(volume(vault)[0] == vault_uuid, "Vault changed.")
+        result = subprocess.check_output(cmd + list(args), env=env, input=password, stderr=subprocess.PIPE)
+        require(volume(vault)[0] == vault_uuid, "Vault changed.")
+        return result
 
     repo = json.loads(run("cat", "config"))["id"]
     require(hexid(repo) and (not records or records["repository"] == repo), "Different repository.")
@@ -157,6 +160,7 @@ def recover(tools):
     require(name.isprintable() and name not in ("", ".", "..") and "/" not in name, "Invalid drive name.")
     parent = VOLUMES / name
     uuid, sensitive = volume(parent)
+    require(devices.isdisjoint(disks(parent)), "Choose a different disk from Vault.")
     require(not records or uuid != records["uuid"], "Use a different drive.")
     require(sensitive or (records and "case-sensitive" not in row["tags"]), "Use case-sensitive APFS (Encrypted).")
     require(input("Type RESTORE to recover to " + ascii(name) + ": ") == "RESTORE", "Cancelled.")

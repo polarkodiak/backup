@@ -1,4 +1,4 @@
-"""Shared by the tests: a local SFTP server, and boxbackup pointed at it instead of Hetzner."""
+"""Shared test tools and pseudo-terminal driver."""
 import importlib.machinery
 import importlib.util
 import os
@@ -6,8 +6,6 @@ from pathlib import Path
 import re
 import secrets
 import select
-import socket
-import subprocess
 import sys
 import time
 
@@ -18,44 +16,6 @@ TOOLS = Path(os.environ.get("BOXBACKUP_TOOLS") or SOURCE.resolve().parent / "too
 loader = importlib.machinery.SourceFileLoader("boxbackup", str(SOURCE))
 b = importlib.util.module_from_spec(importlib.util.spec_from_loader("boxbackup", loader))
 loader.exec_module(b)
-
-
-def free_port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
-class Server:
-    """rclone's SFTP server, holding the sub-account's directory like a Storage Box would."""
-
-    def __init__(self, work, user, password, root, extra_env=None):
-        self.port, self.root = free_port(), root
-        root.mkdir(parents=True, exist_ok=True)
-        key = work / f"hostkey-{user}"
-        if not key.exists():
-            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
-        out = subprocess.check_output(["ssh-keygen", "-lf", str(key)]).decode()
-        self.pin = out.split()[1]
-        self.command = [str(TOOLS / "rclone"), "serve", "sftp", str(root), "--addr", f"127.0.0.1:{self.port}",
-                        "--user", user, "--dir-cache-time", "1s", "--key", str(key)]
-        self.env = dict(HOME=str(work), PATH="/usr/bin:/bin", RCLONE_CONFIG="/dev/null", RCLONE_PASS=password)
-        self.process = None
-        self.up()
-
-    def up(self):
-        self.process = subprocess.Popen(self.command, env=self.env, stderr=subprocess.DEVNULL)
-        for _ in range(100):
-            try:
-                socket.create_connection(("127.0.0.1", self.port), timeout=1).close()
-                return
-            except OSError:
-                time.sleep(.1)
-        raise RuntimeError("The test server did not start")
-
-    def down(self):
-        self.process.terminate()
-        self.process.wait(timeout=10)
 
 
 class Terminal:

@@ -1,6 +1,6 @@
 """Use boxbackup like a person would, through setup, routine backups, mistakes, attacks and lost Macs.
 
-Runs only against made-up files, a local server and, on a Mac, new virtual drives."""
+Runs only against made-up files, local storage and, on a Mac, new virtual drives."""
 import concurrent.futures
 import filecmp
 import json
@@ -18,22 +18,17 @@ import traceback
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import docs
-from fixture import MAC, Server, Terminal, TOOLS, b, digest_shown, passwords, random_file
+from fixture import MAC, Terminal, TOOLS, b, digest_shown, passwords, random_file
 
 CLI = [sys.executable if not MAC else "/usr/bin/python3", "-E", "-s", str(Path(__file__).with_name("cli.py"))]
-LOGIN, MAIN = "u123456-sub1", "u123456"
-
-
 class Case:
     def __init__(self, base, volumes):
         self.work = Path(tempfile.mkdtemp(dir=base)).resolve()
         self.home, self.volumes, self.pw = self.work / "home", volumes, passwords()
         self.home.mkdir()
-        self.store = self.work / "box/home"
-        self.server = Server(self.work, LOGIN, self.pw["Access"], self.store / b.FOLDER)
-        self.servers = {LOGIN: (self.server.port, self.server.pin)}
-        self.extra, self.others, self.saved = {}, [], {}
+        self.extra, self.saved = {}, {}
         tag = self.work.name[-6:]
+        self.store = volumes.make("Case Vault " + tag, case_sensitive=True)
         self.source, self.spare = volumes.make("Family Photos " + tag), volumes.make("Spare " + tag)
         folder = self.source / "Trips"
         folder.mkdir()
@@ -45,11 +40,11 @@ class Case:
     def env(self):
         return dict(HOME=str(self.home), PATH="/usr/bin:/bin:/usr/sbin:/sbin", TERM="xterm", LANG="en_US.UTF-8",
                     TMPDIR=str(self.work), BOXBACKUP=os.environ.get("BOXBACKUP", ""), BOXBACKUP_TOOLS=str(TOOLS),
-                    BOXBACKUP_TEST=json.dumps(dict(servers=self.servers, volumes=str(self.source.parent), **self.extra)))
+                    BOXBACKUP_TEST=json.dumps(dict(vault=self.store.name, volumes=str(self.source.parent), **self.extra)))
 
-    def secrets(self, first="Access", **changed):
+    def secrets(self, **changed):
         pw = dict(self.pw, **changed)
-        return [(f"{name} password: ", pw[name]) for name in (first, "Crypt", "Salt", "Restic")]
+        return [(f"{name} password: ", pw[name]) for name in ("Crypt", "Salt", "Restic")]
 
     def begin(self, command, *steps):
         terminal = Terminal(CLI + command.split(), self.env())
@@ -78,7 +73,7 @@ class Case:
         return seen
 
     def start(self):
-        return self.run("start", ("sub1: ", LOGIN), ("back up: ", self.source.name), ("continue: ", "NEW"),
+        return self.run("start", ("back up: ", self.source.name), ("continue: ", "NEW"),
                         *self.secrets(), has=("SETUP COMPLETE", "Both encryption layers confirmed"))
 
     def backup(self, *steps, **options):
@@ -90,10 +85,6 @@ class Case:
 
     def restored(self, seen):
         return Path(seen.split("Your files are in ")[1].splitlines()[0].strip())
-
-    def settle(self):
-        """The test server may remember its folders for a second. Wait after changing them directly."""
-        time.sleep(1.5)
 
     def stored(self):
         return sum(p.stat().st_size for p in self.store.rglob("*") if p.is_file())
@@ -110,7 +101,7 @@ class Case:
         env = dict(b.base_environment(), HOME=str(self.home), RESTIC_CACHE_DIR=str(self.work / "attacker"))
         def hide(name):
             return b.run([str(TOOLS / "rclone"), "obscure", "-"], env, self.pw[name].encode()).decode().strip()
-        env.update(RCLONE_CONFIG_HETZNER_TYPE="local", RCLONE_CONFIG_SECRET_TYPE="crypt",
+        env.update(RCLONE_CONFIG_SECRET_TYPE="crypt",
                    RCLONE_CONFIG_SECRET_REMOTE=str(self.store / b.FOLDER / "backup"),
                    RCLONE_CONFIG_SECRET_PASSWORD=hide("Crypt"), RCLONE_CONFIG_SECRET_PASSWORD2=hide("Salt"))
         b.TOOLS = TOOLS
@@ -122,9 +113,7 @@ class Case:
         self.home.mkdir()
 
     def close(self):
-        for server in [self.server] + self.others:
-            server.down()
-        for drive in (self.source, self.spare):
+        for drive in (self.source, self.spare, self.store):
             self.volumes.remove(drive)
 
 
@@ -223,23 +212,23 @@ def lost_mac(c):
     c.backup()
     c.forget_mac()
     c.run("backup", status=1, has="boxbackup recover")
-    seen = c.run("restore", ("sub1: ", LOGIN), *c.secrets(), NEWEST, ALL, ("own disk: ", c.spare.name),
+    seen = c.run("restore", *c.secrets(), NEWEST, ALL, ("own disk: ", c.spare.name),
                  has=("passwords are enough", "RESTORE COMPLETE"))
     same(c.source, c.restored(seen))
-    c.run("find", ("*.jpg: ", "day*"), ("sub1: ", LOGIN), *c.secrets(), has="/Trips/Day One.txt   (backup 1)")
+    c.run("find", ("*.jpg: ", "day*"), *c.secrets(), has="/Trips/Day One.txt   (backup 1)")
 
 
 def new_mac(c):
     c.start()
     c.backup()
     c.forget_mac()
-    steps = (("sub1: ", LOGIN), ("from now on: ", c.source.name), *c.secrets())
+    steps = (("from now on: ", c.source.name), *c.secrets())
     c.run("reconnect", *steps, ("to stop: ", ""), status=1, has="Nothing was changed")
     c.run("reconnect", *steps, ("to stop: ", "MATCHES"), has="RECONNECTED")
     c.backup(has="Backup 2 ")
     c.run("start", status=1, has="already complete")
     c.forget_mac()
-    c.run("start", ("sub1: ", LOGIN), ("back up: ", c.source.name), ("continue: ", "NEW"), *c.secrets(), status=1,
+    c.run("start", ("back up: ", c.source.name), ("continue: ", "NEW"), *c.secrets(), status=1,
           has="already holds a backup")
     assert not c.records.exists()
 
@@ -297,9 +286,9 @@ def second_mac(c):
     c.backup()
     first = c.home
     c.forget_mac()
-    c.run("reconnect", ("sub1: ", LOGIN), ("from now on: ", c.spare.name), *c.secrets(), status=1,
+    c.run("reconnect", ("from now on: ", c.spare.name), *c.secrets(), status=1,
           has="Give this drive that name")
-    c.run("reconnect", ("sub1: ", LOGIN), ("from now on: ", c.source.name), *c.secrets(), ("to stop: ", "MATCHES"))
+    c.run("reconnect", ("from now on: ", c.source.name), *c.secrets(), ("to stop: ", "MATCHES"))
     c.backup()
     c.backup()
     c.home = first
@@ -316,7 +305,7 @@ def sample_interrupted(c):
     locked.write_text("secret")
     locked.chmod(0)
     terminal = c.begin("backup", c.proof(), *c.secrets())
-    terminal.expect("downloading a 1 GB sample")
+    terminal.expect("reading a 1 GB sample")
     os.write(terminal.fd, b"\x03")
     c.finish(terminal)
     assert terminal.status == 130 and len(c.state()["snapshots"]) == 3
@@ -348,9 +337,8 @@ def old_records(c):
     # The last value wasn't saved, and that backup was deleted meanwhile. The older value must not hide this.
     gone = c.state()["snapshots"][-1]["id"]
     b.run([str(TOOLS / "rclone"), "deletefile", "secret:restic/snapshots/" + gone], c.box().env)
-    c.settle()
     c.saved[c.home] = value
-    c.backup(status=1, has=("from before the last backup", "gone from Hetzner", gone[:8]))
+    c.backup(status=1, has=("from before the last backup", "gone from Vault", gone[:8]))
 
 
 def interrupted(c):
@@ -358,7 +346,7 @@ def interrupted(c):
     c.backup()
     random_file(c.source / "large.bin", 400_000_000)
     mine = ()
-    for way in ("killed", "network", "control-c"):
+    for way in ("killed", "control-c"):
         enough = c.stored() + 40_000_000
         terminal = c.begin("backup", c.proof(), *c.secrets(), *mine)
         terminal.expect("Backing up.")
@@ -367,10 +355,6 @@ def interrupted(c):
             terminal.read(.02)
         if way == "killed":
             os.killpg(terminal.pid, signal.SIGKILL)
-        elif way == "network":
-            c.server.down()
-            time.sleep(2)
-            c.server.up()
         else:
             os.write(terminal.fd, b"\x03")
         seen = c.finish(terminal)
@@ -406,22 +390,22 @@ def interrupted_check(c):
     os.write(terminal.fd, b"\x03")
     c.finish(terminal)
     assert terminal.status == 130
-    c.run("check --continue", *c.secrets(), has=("Part 1 of 3 was read on", "Part 3 of 3: down", "IN SEVERAL RUNS"),
-          lacks=("Part 1 of 3: down", "FULL CHECK COMPLETE"))
+    c.run("check --continue", *c.secrets(), has=("Part 1 of 3 was read on", "Part 3 of 3: read", "IN SEVERAL RUNS"),
+          lacks=("Part 1 of 3: read", "FULL CHECK COMPLETE"))
     # The connection drops after the last part. Then stored data is damaged.
     terminal = c.begin("check", *c.secrets())
     terminal.expect("Part 3 of 3")
     terminal.expect("no errors were found")
-    c.server.down()
+    # Temporarily remove the repository before the final history check.
+    (c.store / b.FOLDER).rename(c.store / "unavailable")
     c.finish(terminal)
-    c.server.up()
+    (c.store / "unavailable").rename(c.store / b.FOLDER)
     assert terminal.status == 1, terminal.seen[-2000:]
     path = c.home / ".boxbackup/check.json"
     note = path.read_text()
     flip_a_byte(max((p for p in c.store.rglob("*") if p.is_file()), key=lambda p: p.stat().st_size))
-    c.settle()
     c.run("check --continue", *c.secrets(), has=("IN SEVERAL RUNS", "were not read again"),
-          lacks=("FULL CHECK COMPLETE", "downloading and checking"))
+          lacks=("FULL CHECK COMPLETE", "reading and checking"))
     # Notes that are too old, impossible or about other backups don't count.
     for old, new in ((str(b.datetime.date.today()), "2020-01-01"), (str(b.datetime.date.today()), "2999-01-01"),
                      ('"1"', '"0"'), ('"ids": [', '"ids": ["x", ')):
@@ -445,24 +429,22 @@ def unread(c):
     first = c.home
     c.run("list", *c.secrets(), has="INCOMPLETE, 1 unread")
     c.forget_mac()
-    login = ("sub1: ", LOGIN)
-    c.run("restore", login, *c.secrets(), ("number you want: ", ""), status=1,
+    c.run("restore", *c.secrets(), ("number you want: ", ""), status=1,
           has=("not known to be complete", "The newest complete one is 1."))
-    seen = c.run("restore", login, *c.secrets(), ("number you want: ", "2"), ALL, ("own disk: ", c.spare.name),
+    seen = c.run("restore", *c.secrets(), ("number you want: ", "2"), ALL, ("own disk: ", c.spare.name),
                  has=("FILES MAY BE MISSING", "marked INCOMPLETE, 1 unread"), lacks="RESTORE COMPLETE")
     assert not (c.restored(seen) / "Trips/locked.txt").exists()
     assert (c.restored(seen) / "Trips/Day One.txt").read_text() == "hello"
-    seen = c.run("restore", login, *c.secrets(), ("number you want: ", "1"), ALL, ("own disk: ", c.spare.name),
+    seen = c.run("restore", *c.secrets(), ("number you want: ", "1"), ALL, ("own disk: ", c.spare.name),
                  has="RESTORE COMPLETE", lacks="MAY BE MISSING")
     assert (c.restored(seen) / "Trips/locked.txt").read_text() == "secret"
-    c.run("reconnect", login, ("from now on: ", c.source.name), *c.secrets(), ("to stop: ", "MATCHES"),
+    c.run("reconnect", ("from now on: ", c.source.name), *c.secrets(), ("to stop: ", "MATCHES"),
           has="INCOMPLETE, 1 unread")
     c.run("restore", *c.secrets(), ("number you want: ", ""), status=1, has="not known to be complete")
     # If the note stored with a backup is deleted, the backup doesn't count as complete either.
     box = c.box()
     for row in json.loads(box.restic("snapshots", "--json", "--no-lock", "--tag", "status")):
         b.run([str(TOOLS / "rclone"), "deletefile", "secret:restic/snapshots/" + row["id"]], box.env)
-    c.settle()
     assert c.run("list", *c.secrets()).count("NOT CONFIRMED") == 2
     c.home = first
     locked.chmod(0o600)
@@ -471,30 +453,21 @@ def unread(c):
     c.run("restore", *c.secrets(), ("number you want: ", ""), status=1, has="not known to be complete")
 
 
-def ssh_keys(c):
-    """Someone who had the password has added SSH keys. They are reported and switched off."""
-    main = Server(c.work, MAIN, c.pw["Main"], c.store)
-    c.others.append(main)
-    c.servers[MAIN] = (main.port, main.pin)
-    steps = (("u123456: ", MAIN), ("Main password: ", c.pw["Main"]))
-    c.run("keys", *steps, has="NO AUTHORIZATION FILES FOUND", lacks=("Crypt", "DISABLE"))
+def vault_safety(c):
+    c.run("start", ("back up: ", c.store.name), status=1, has="different physical", lacks="password:")
     c.start()
-    for folder in (c.store, c.store / b.FOLDER):
-        (folder / ".ssh").mkdir()
-        (folder / ".ssh/notes.txt").write_text("unrelated")
-        (folder / ".ssh/authorized_keys").write_text("ssh-ed25519 AAAA someone")
-    c.settle()
-    c.backup(status=1, has="WARNING: SSH authorization", lacks="BACKUP COMPLETE")
-    both = (" .ssh/authorized_keys", f" {b.FOLDER}/.ssh/authorized_keys")
-    c.run("keys", *steps, ("to stop: ", ""), status=1, has=(*both, "Nothing was changed"))
-    c.run("keys", *steps, ("to stop: ", "DISABLE"), has=(*both, "NO AUTHORIZATION FILES FOUND"))
-    for folder in (c.store, c.store / b.FOLDER):
-        assert (folder / ".ssh/notes.txt").read_text() == "unrelated"
-        name, = (p.name for p in (folder / ".ssh").iterdir() if p.name != "notes.txt")
-        assert name.startswith("disabled-"), name
-    c.settle()
-    c.run("keys", *steps, has="NO AUTHORIZATION FILES FOUND", lacks="DISABLE")
-    c.backup(has="Backup 1 ", lacks="WARNING: SSH authorization")
+    c.backup()
+    c.run("restore", *c.secrets(), NEWEST, ALL, ("own disk: ", c.store.name), status=1, has="different physical")
+    good = c.state()
+    c.records.write_text(json.dumps(dict(good, vault="0"*64)))
+    c.run("list", status=1, has="Wrong Vault", lacks="password:")
+    c.records.write_text(json.dumps(dict(good, login="u1-sub1")))
+    c.run("list", status=1, has="SSH is disabled", lacks="password:")
+    c.records.write_text(json.dumps(good))
+    root = c.store / b.FOLDER
+    root.rename(c.store / "original")
+    root.symlink_to(c.store / "original")
+    c.run("list", status=1, has="Unexpected directory", lacks="password:")
 
 
 def comparing(c):
@@ -595,17 +568,16 @@ def attacked(c):
     box = c.box()
     gone = c.state()["snapshots"][-1]["id"]
     b.run([str(TOOLS / "rclone"), "deletefile", "secret:restic/snapshots/" + gone], box.env)
-    c.settle()
     before = c.records.read_bytes()
     c.records.write_bytes((c.home / ".boxbackup/before.json").read_bytes())
     c.run("check", status=1, has="not the SHA-256", lacks="password:")
     c.records.write_bytes(before)
-    c.backup(status=1, has=("gone from Hetzner", gone[:8], "Stopped before changing anything"))
+    c.backup(status=1, has=("gone from Vault", gone[:8], "Stopped before changing anything"))
     assert c.records.read_bytes() == before
-    c.run("list", *c.secrets(), has=("gone from Hetzner", "Backup 1 "))
+    c.run("list", *c.secrets(), has=("gone from Vault", "Backup 1 "))
     c.run("check", *c.secrets(), status=1, has="backups are missing")
     seen = c.run("restore", *c.secrets(), NEWEST, ("for everything: ", "/Trips"), ("own disk: ", c.spare.name),
-                 has=("gone from Hetzner", "RESTORE COMPLETE"))
+                 has=("gone from Vault", "RESTORE COMPLETE"))
     same(c.source / "Trips", c.restored(seen) / "Trips")
 
 
@@ -613,20 +585,15 @@ def damaged(c):
     c.start()
     c.backup()
     folder = c.store / b.FOLDER
-    snapshot = c.store / ".zfs/snapshot/2026-12-24T03-00-00"
-    shutil.copytree(folder, snapshot / b.FOLDER)
-    for path in [snapshot] + list(snapshot.rglob("*")):
-        path.chmod(0o500 if path.is_dir() else 0o400)
     random_file(c.source / "later.bin", 6_000_000)
     c.backup(has="Backup 2 ")
     # Stored data is altered.
     pack = max((p for p in folder.rglob("*") if p.is_file()), key=lambda p: p.stat().st_size)
     flip_a_byte(pack)
-    c.settle()
     began = time.time()
-    c.run("check", *c.secrets(), status=1, has=("DAMAGED: ", "Data stored at Hetzner is damaged"))
+    c.run("check", *c.secrets(), status=1, has=("DAMAGED: ", "Data stored on Vault is damaged"))
     assert time.time() - began < 60, "Damage was reported too slowly"
-    c.backup(status=1, has="Data stored at Hetzner is damaged", lacks="Inventory SHA-256:")
+    c.backup(status=1, has="Data stored on Vault is damaged", lacks="Inventory SHA-256:")
     c.run("list", *c.secrets(), has="NOT CONFIRMED")
     # Everything that isn't damaged can still be restored.
     terminal = c.begin("restore", *c.secrets(), ("number you want: ", "3"), ALL, ("own disk: ", c.spare.name))
@@ -640,56 +607,24 @@ def damaged(c):
     assert (found / "big.bin").read_bytes() == (c.source / "big.bin").read_bytes()
     # A stored file is missing.
     pack.unlink()
-    c.settle()
     c.run("check --data-only", *c.secrets(), status=1, has="This part failed")
-    # Everything is deleted. Only Hetzner's own snapshot is left.
     shutil.rmtree(folder / "backup")
-    c.settle()
     c.run("restore", *c.secrets(), status=1, has="Found no backup")
-    main = Server(c.work, MAIN, c.pw["Main"], c.store.parent)
-    c.others.append(main)
-    c.servers[MAIN] = (main.port, main.pin)
-    before = sorted(str(p) for p in c.store.rglob("*"))
-    steps = (("u123456: ", MAIN), ("mac-drive: ", ""), *c.secrets("Main"), ("the problem: ", "1"), NEWEST, ALL,
-             ("own disk: ", c.spare.name))
-    seen = c.run("rescue", *steps, has=("2026-12-24T03-00-00", "RESTORE COMPLETE"))
-    # That snapshot was taken before this file existed.
-    (c.source / "later.bin").unlink()
-    same(c.source, c.restored(seen))
-    c.forget_mac()
-    c.run("rescue", *steps, has="RESTORE COMPLETE", lacks="an older or different one")
-    # Later this Mac has a newer backup elsewhere. The old box can still be opened.
-    c.records.write_text(json.dumps(dict(
-        format=1, login="u7-sub1", source=str(c.source), uuid="other", repository="a" * 64,
-        snapshots=[dict(id="b" * 64, time="2026-01-01 10:00", kind="drive")])))
-    c.records.chmod(0o600)
-    c.run("rescue", *steps[:7], ("to stop: ", ""), status=1, has=("an older or different one", "Nothing was changed"))
-    c.run("rescue", *steps[:7], ("to stop: ", "OTHER"), *steps[7:], has="RESTORE COMPLETE")
-    assert before == sorted(str(p) for p in c.store.rglob("*")), "rescue changed something"
 
 
 def wrong_answers(c):
-    first = (("sub1: ", LOGIN), ("back up: ", c.source.name), ("continue: ", "NEW"))
-    c.run("start", ("sub1: ", "u123456"), status=1, has="Expected the sub-account username")
-    c.run("start", first[0], ("back up: ", "No Such Drive"), status=1, has="No drive named")
-    c.run("start", *first[:2], ("continue: ", "no"), status=1, has="Nothing was changed")
-    # Another server answers in place of Hetzner. No password may be asked for.
-    right = c.servers[LOGIN]
-    c.servers[LOGIN] = (right[0], b.PIN)
-    c.run("start", *first, status=1, has="DANGER", lacks="password:")
-    c.servers[LOGIN] = (1, right[1])
-    c.run("start", *first, status=1, has="did not answer", lacks="password:")
-    c.servers[LOGIN] = right
-    c.run("start", *first, *c.secrets(Access=b.new_password("Access")), status=1, has="refused the login")
+    first = (("back up: ", c.source.name), ("continue: ", "NEW"))
+    c.run("start", ("back up: ", "No Such Drive"), status=1, has="No drive named")
+    c.run("start", first[0], ("continue: ", "no"), status=1, has="Nothing was changed")
 
 
 def typed_from_paper(c):
     good = dict(c.pw)
-    first = (("sub1: ", LOGIN), ("back up: ", c.source.name), ("continue: ", "NEW"))
+    first = (("back up: ", c.source.name), ("continue: ", "NEW"))
     # Typed from paper: capitals, no hyphens, o for 0 and l for 1. One wrong character is caught.
     typed = good["Crypt"].upper().replace("-", "").replace("0", "O").replace("CRYPT1", "crypt1").replace("1", "l")
     wrong = good["Salt"][:-1] + ("0" if good["Salt"][-1] != "0" else "2")
-    c.run("start", *first, ("Access password: ", good["Access"]), ("Crypt password: ", good["Salt"]),
+    c.run("start", *first, ("Crypt password: ", good["Salt"]),
           ("Crypt password: ", good["Crypt"][:-1]), ("Crypt password: ", "correct horse battery staple long"),
           ("Crypt password: ", typed), ("Salt password: ", wrong), ("Salt password: ", good["Salt"]),
           ("Restic password: ", good["Restic"]),
@@ -701,7 +636,7 @@ def typed_from_paper(c):
 def wrong_passwords(c):
     c.start()
     c.backup()
-    for name, message in (("Access", "refused the login"), ("Crypt", "Found no backup"), ("Salt", "Found no backup"),
+    for name, message in (("Crypt", "Found no backup"), ("Salt", "Found no backup"),
                           ("Restic", "Restic password does not open")):
         c.run("restore", *c.secrets(**{name: b.new_password(name)}), status=1, has=message)
     c.backup(has="Backup 2 ")
@@ -712,14 +647,14 @@ def damaged_records(c):
     c.backup()
     path, good = c.records, c.state()
     row = good["snapshots"][0]
-    broken = [dict(good, **change) for change in (dict(login="u1"), dict(source="/tmp/x"), dict(uuid=None),
+    broken = [dict(good, **change) for change in (dict(vault="u1"), dict(source="/tmp/x"), dict(uuid=None),
               dict(repository="x"), dict(snapshots=good["snapshots"] * 2), dict(snapshots=[{}]),
               dict(snapshots=[dict(row, time="\x1b[31m")]), dict(snapshots=[dict(row, kind="other")]))]
     for text in ["", "{", '{"format": 1}', "[]", "null", "\u00e9"] + [json.dumps(state) for state in broken]:
         path.write_text(text)
         c.run("backup", status=1, has=("records in", "Your backup is not affected"))
     path.rename(path.with_name("damaged.json"))
-    c.run("reconnect", ("sub1: ", LOGIN), ("from now on: ", c.source.name), *c.secrets(), ("to stop: ", "MATCHES"),
+    c.run("reconnect", ("from now on: ", c.source.name), *c.secrets(), ("to stop: ", "MATCHES"),
           has="RECONNECTED")
     # The other small files are replaced, even if they are links. What a link points to stays as it is.
     outside = c.work / "outside"
@@ -747,10 +682,11 @@ def guide_commands(c):
     spec.loader.exec_module(em)
     c.start()
     c.backup()
-    em.PORT = c.server.port
     em.VOLUMES = c.source.parent
-    em.hostname = lambda login: "127.0.0.1"
-    em.volume = lambda path: (c.state()["uuid"] if path == c.source else "spare", True)
+    em.VAULT_NAME = c.store.name
+    em.disks = lambda path: {path.name}
+    vault_uuid = b.inspect_volume(c.store) if MAC else (c.store.parent / ("." + c.store.name)).read_text()
+    em.volume = lambda path: ({c.source: c.state()["uuid"], c.store: vault_uuid}.get(path, "spare"), True)
     sid = c.state()["snapshots"][-1]["id"]
     answers = [str(c.records), c.saved[c.home]]
     def attempt(inputs, success=None):
@@ -770,13 +706,13 @@ def guide_commands(c):
                 assert success is None and "STOP" in str(error), error
                 return
             assert success and success in log.getvalue()
-    attempt(answers)
-    em.PIN = c.server.pin
+    attempt([str(c.records), "0"*64])
+    attempt(answers + [sid, c.store.name])
     attempt(answers + [sid[:8]])
     attempt(answers + [sid, "../other"])
     attempt(answers + [sid, c.source.name])
     attempt(answers + [sid, c.spare.name, "RESTORE"], "Verified restore finished")
-    attempt(["SALVAGE", LOGIN, sid, c.spare.name, "RESTORE"], "History unverified")
+    attempt(["SALVAGE", sid, c.spare.name, "RESTORE"], "History unverified")
     copies = list(c.spare.glob("Restored-*"))
     assert len(copies) == 2
     for copy in copies:
@@ -784,7 +720,7 @@ def guide_commands(c):
 
 
 def setup_interrupted(c):
-    first = (("sub1: ", LOGIN), ("back up: ", c.source.name), ("continue: ", "NEW"))
+    first = (("back up: ", c.source.name), ("continue: ", "NEW"))
     terminal = c.begin("start", *first, *c.secrets())
     terminal.expect("Restoring to")
     os.kill(terminal.pid, signal.SIGKILL)
@@ -793,11 +729,9 @@ def setup_interrupted(c):
     c.run("start", ("continue: ", "NEW"), *c.secrets(), has="SETUP COMPLETE")
     c.backup()
     # Setup is cut off after restic stored its key but before its settings.
-    second = c.store / "second"
+    second = c.store / b.FOLDER
     c.forget_mac()
-    c.server.down()
-    c.server = Server(c.work, LOGIN, c.pw["Access"], second)
-    c.servers[LOGIN] = (c.server.port, c.server.pin)
+    second.rename(c.store / "first")
     terminal = c.begin("start", *first, *c.secrets())
     terminal.expect("Restoring to")
     os.kill(terminal.pid, signal.SIGKILL)
@@ -811,7 +745,6 @@ def setup_interrupted(c):
         shutil.rmtree(second / "backup")
         shutil.copytree(c.work / "whole", second / "backup")
         b.run([str(TOOLS / "rclone"), "delete", "secret:restic", "--filter", "- " + kept], box.env)
-        c.settle()
         return [p.name for p in (second / "backup").rglob("*") if p.is_file()]
     # Anything that is not certainly such a leftover stays where it is.
     for kept in ("/config", "/snapshots/**"):
@@ -930,7 +863,7 @@ class MacVolumes:
 
 # The slowest come first, so they overlap with the rest.
 SCENARIOS = (interrupted, setup_interrupted, comparing, changed_inventory, inventory_recovery, unread, second_mac,
-             sample_interrupted, interrupted_check, routine, ssh_keys, new_mac, wrong_passwords, attacked, finding,
+             sample_interrupted, interrupted_check, routine, vault_safety, new_mac, wrong_passwords, attacked, finding,
              damaged, old_records, restore_choices, capitals, lost_mac, drive_replaced, damaged_records,
              typed_from_paper, wrong_answers, protected, guide_commands)
 

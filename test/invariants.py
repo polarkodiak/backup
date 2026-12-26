@@ -39,7 +39,7 @@ class Backup(unittest.TestCase):
         box.visible.return_value = checked
         box.confirm.return_value = None
         with patch.object(b, "proven_state", return_value=state), patch.object(b, "load", return_value=state), \
-             patch.object(b, "save"), \
+             patch.object(b, "save"), patch.object(b, "separate"), \
              patch.object(b, "inspect_volume", return_value="drive"), patch.object(b, "stay_awake"), \
              patch.object(b, "case_sensitive", return_value=False), patch.object(b, "show_inventory"), \
              patch.object(b, "last_check", return_value=None), \
@@ -121,17 +121,22 @@ class Connection(unittest.TestCase):
         """It is cleared however the password questions end."""
         for ending in (KeyboardInterrupt, EOFError, b.Stop("x")):
             with patch.object(b, "check_tools"), patch.object(b, "check_versions"), \
-                 patch.object(b, "verified_key", return_value="k"), patch.object(b.subprocess, "run", return_value=Mock(stdout=b"")), \
-                 patch.object(b, "ask_password", side_effect=["access", ending]), \
-                 patch.object(b, "clear_clipboard") as clear, quiet(), self.assertRaises(BaseException):
-                b.connect("u1-sub1")
+                 patch.object(b, "check_vault", return_value=b.Path.cwd()), \
+                 patch.object(b, "ask_password", side_effect=["crypt", ending]), \
+                 patch.object(b, "clear_clipboard") as clear, quiet(), self.assertRaises(ending if isinstance(ending, type) else b.Stop):
+                b.connect("0"*64)
             clear.assert_called_once()
 
-    def test_unreadable_keys(self):
-        """A folder that hides SSH keys is not mistaken for one without any."""
-        for status, expected in ((3, None), (1, None)):
-            with patch.object(b.Box, "listing", side_effect=subprocess.CalledProcessError(status, ["rclone"])):
-                self.assertEqual(b.Box({}, "").login_keys(), expected)
+    def test_no_transport_fallback(self):
+        with patch.object(b, "ask_password") as ask, patch.object(b.subprocess, "run") as run:
+            for value in ("u1-sub1", "ssh-ed25519", "mlkem768x25519-sha256", "ML-KEM-512", "ML-KEM-1024"):
+                self.assertRaises(b.Stop, b.connect, value)
+            ask.assert_not_called()
+            run.assert_not_called()
+
+    def test_same_physical_disk(self):
+        with patch.object(b, "physical_disks", return_value={"disk1"}):
+            self.assertRaises(b.Stop, b.separate, b.Path("/Volumes/Other"))
 
     def test_access_lists(self):
         info = Mock(st_uid=0, st_mode=0o100755)
@@ -176,7 +181,8 @@ class ReleaseSafety(unittest.TestCase):
 
     def test_records_drive_change(self):
         with b.tempfile.TemporaryDirectory() as folder, patch.object(b, "ROOT", Path(folder)), \
-                patch.object(b, "needed_state", return_value={"uuid": "original"}), \
+                patch.object(b, "needed_state", return_value={"uuid": "original", "vault": "a"*64, "source": "/Volumes/Absent"}), \
+                patch.object(b, "check_vault"), patch.object(b, "separate"), \
                 patch.object(b, "ask_volume", return_value=(Path(folder), "expected")), \
                 patch.object(b, "ask_digest", return_value=b.digest(b"records")), \
                 patch.object(b, "inspect_volume", side_effect=["expected", "different"]), quiet() as out:
