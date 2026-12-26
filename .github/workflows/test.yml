@@ -26,11 +26,14 @@ jobs:
           sum=$(sed -n 's/^ *echo "\([0-9a-f]\{64\}\)  install\.sh" | shasum -a 256 -c$/\1/p' README.md)
           test "${#sum}" -eq 64
           echo "$sum  install.sh" | shasum -a 256 -c
-          sh install.sh --save-downloads
-      - name: Test the installed program, drives and updates
+          # Fetch public fixtures on the disposable runner only. The installer verifies both archives offline.
+          mkdir offline
+          curl -q -fsSL --proto '=https' -o offline/restic.bz2 https://github.com/restic/restic/releases/download/v0.20.0/restic_0.20.0_darwin_arm64.bz2
+          curl -q -fsSL --proto '=https' -o offline/rclone.zip https://downloads.rclone.org/v1.76.1/rclone-v1.76.1-osx-arm64.zip
+          sh install.sh
+      - name: Test the installed program, drives and exact tool pins
         env:
           BOXBACKUP: /Library/BoxBackup/boxbackup
-          GITHUB_ACCESS_TOKEN: ${{ github.token }}
         run: /usr/bin/python3 test/mac.py
       - name: Install again and run every scenario
         if: ${{ !cancelled() }}
