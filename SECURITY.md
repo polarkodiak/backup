@@ -1,60 +1,40 @@
 # Security design and limits
 
-## Design
+## Scope
 
-| Part | How it works |
+Trust the malware-free local Mac, its OS, hardware, local accounts, random generator, provisioned OpenSSL, command line tools, restic and rclone. Only connect physical devices you control. Treat a storage provider and the network as untrusted. This edition has **no online backup or recovery path**. A local Vault needs a separate offsite copy. Never plug in a device supplied or modified by an untrusted party.
+
+The goal is confidentiality of stored data, detection of changes, independent verification of release artifacts and tested recovery. This is a computational design. It gives no proof of perfect security, availability or a uniform number of security bits across every component. Platform boot, FileVault, APFS, app distribution, tool builds and initial software provisioning remain trust assumptions. This project cannot certify that those layers exclusively use post-quantum cryptography.
+
+## SSH and key exchange policy
+
+[Hetzner's Storage Box host keys](https://docs.hetzner.com/storage/storage-box/general/#ssh-host-keys) list Ed25519, RSA, ECDSA and DSA fingerprints. Its [supported SSH key algorithms](https://docs.hetzner.com/storage/storage-box/general/#supported-ssh-key-algorithms) include hardware-backed client options. None provides a published post-quantum host identity. Changing a client key, port or password cannot upgrade the provider's host signature. [OpenSSH's post-quantum guidance](https://www.openssh.com/pq.html) distinguishes key agreement from authentication.
+
+This release has no SSH client, host-key scan, network fallback or provider password prompt in its backup and recovery code. No key exchange happens. Legacy settings cannot select a remote. The installer takes only local, pinned files. Public CI downloads are outside the deployed workflow.
+
+- If a future transport uses the Kyber family, **only standardized [ML-KEM-1024](https://csrc.nist.gov/pubs/fips/203/final)** is eligible. Treat Kyber-512 and ML-KEM-512 as unsafe for this policy. Reject ML-KEM-768, Kyber-768, draft Kyber variants including draft Kyber-1024, and hybrids containing a disallowed parameter set such as `mlkem768x25519-sha256`. This is a conservative project rule. It makes no claim of a published break.
+- ML-KEM is a key encapsulation mechanism. It cannot sign a release or authenticate an SSH host by itself. Neither ML-DSA nor SLH-DSA is Kyber.
+- Before adding any live transport, require separately reviewed post-quantum key agreement and server and client authentication, independent provisioning and rotation of host pins, downgrade rejection before credentials or data leave the Mac, and integration tests for backup and both restore paths. Other families require their own review. No live algorithm is currently allowlisted.
+
+## What protects your files
+
+| Layer | Protection and limits |
 | --- | --- |
-| Inner encryption | restic: AES-256 in counter mode with Poly1305-AES authentication. The key is random and is itself encrypted with a key derived from the Restic password by scrypt. |
-| Outer encryption | rclone crypt: XSalsa20-Poly1305 for contents and AES-256 (EME) for names, with keys derived from the Crypt and Salt passwords by scrypt. |
-| Transport | SFTP over SSH on port 23. The server's ED25519 key must match the [value Hetzner publishes](https://docs.hetzner.com/storage/storage-box/general/#ssh-host-keys) before boxbackup asks for a password. |
-| Passwords | 54 random characters from an alphabet of 32, which is 270 bits. Two more characters depend on the others and detect most random transcription errors. They cannot guarantee that an entry is correct, especially during initialization. boxbackup refuses anything without this exact form, but it can't tell whether someone made such a text by hand. |
-| Passwords in use | Passed to restic through a pipe and to rclone through its environment. Never written to disk or put in a command line. A program running as you, or as administrator, could still read them while boxbackup runs. Clipboard clearing is attempted when the prompts end, also after Control-C. boxbackup can't clear a history that another app keeps. |
-| Programs | Exact versions with a known SHA-256, checked against the publishers' signatures when they were added here. They are stored where only an administrator can change them, and boxbackup refuses to connect if the owner, permissions or access control lists no longer ensure that. |
-| Deletion | boxbackup runs rclone in append-only mode, so restic can't delete or replace backup data. That protects against mistakes, not against someone with the Access password: the login itself can delete files. Hetzner's snapshots are read-only for every Storage Box login. |
-| Completeness | After each backup, boxbackup checks it with a 1 GB sample and then stores a note with it, encrypted like the rest: how many items could not be read. A backup without that note counts as not confirmed. Only a backup confirmed as complete is offered as the default to restore. |
-| Detection | Each Mac keeps a list of its backups. Every backup starts by asking for the SHA-256 of that list, so a changed list is refused, and stops if a backup has disappeared from Hetzner. It asks about any it doesn't know. |
-| Checks | `boxbackup check` reads everything in one run. `--continue` finishes an interrupted check, but says so, because parts read earlier can have changed since. The sample after a backup is chosen at random from everything stored. It doesn't cover every new file. |
+| [restic](https://restic.readthedocs.io/en/stable/100_references.html) | AES-256-CTR and Poly1305-AES. A random repository key is wrapped using a password-derived key. |
+| [rclone crypt](https://rclone.org/crypt/) | XSalsa20-Poly1305 for content, AES-256 EME for names and scrypt with separate Crypt and Salt inputs. Names alone do not establish authenticity. Both layers run on one Mac. |
+| Passwords | Each uses 54 independent characters drawn from 32 choices, plus a label and two check characters. A valid format cannot prove randomness. Type the generated values from paper. The helpers use pipes and the child environment. Rclone's obscuring step is reversible. |
+| Device selection | Encrypted external APFS only. Vault is case sensitive. The saved Vault UUID digest prevents accidental substitution. Device identifiers can be cloned. They are not cryptographic identities. |
+| Integrity and freshness | Restic and rclone check data on reads. An externally held current inventory SHA-256 binds repository and snapshot IDs and completion records. Ordinary restore, salvage, resumed scans and data-only checks offer weaker evidence. A rolled-back inventory paired with its old hash can hide newer history. |
+| Deletion | Append-only rclone service limits writes by restic. Anyone with filesystem access can still delete or replace ciphertext. A disconnected, independently tested copy in a separate location is essential. |
+| Metadata | Disk labels, timing, size and file counts can leak. The Mac stores private inventories, file paths, comparison reports and a cache. A restored Second Copy contains readable files whenever the disk is unlocked. |
 
-To read a file from Hetzner, an attacker needs Crypt, Salt **and** Restic, plus the encrypted data. To read a file from a drive, an attacker needs that drive and its one password, Drive or Copy. All five are on Sheet 1 and none is on Sheet 2.
+## Release and update procedure
 
-## Who can do what
+1. Obtain the **current** SHA-512 of `verify.sh` and the ZIP independently of the download. A matching file from the same repository cannot authenticate itself. A trusted current record is also needed to detect replay of an older valid release.
+2. The verifier pins two public keys. OpenSSL must validate **both** [ML-DSA-87](https://csrc.nist.gov/pubs/fips/204/final) and [SLH-DSA-SHA2-256s](https://csrc.nist.gov/pubs/fips/205/final) over the identical SHA512SUMS bytes before the file checks run. The manifest covers the three guides, verifier, installer, helper and emergency reader. The HTML reading copy and tests are outside that manifest.
+3. Signed code pins the exact archives and Apple silicon executables for restic 0.20.0 and rclone 1.76.1 by SHA-256. Both archive checks run before extraction. Both binary checks run before use. Upstream builds and publisher verification are separate supply-chain dependencies. The project signatures do not authenticate the upstream authors.
+4. Maintainers must review source, versions and upstream provenance before signing. On a trusted signing system with OpenSSL 3.5+ and zsh, run `python3 -I test/sign.py --new-trust-anchor` only for a reviewed release. It generates per-release keys, removes temporary private key files on exit and prints the new verifier hash. File removal is not guaranteed secure erasure. Use isolated ephemeral storage. One signing environment means two algorithms, not two independent approvers. No persistent publisher identity follows from these keys. Distribute each new fingerprint through an authenticated independent channel.
 
-| Someone has | Read your files | Delete the current backup | Delete Hetzner's snapshots |
-| --- | --- | --- | --- |
-| Hetzner, or a copy of the Storage Box | No | Yes | Yes |
-| The Access or Main password | No | Yes | No |
-| Your Hetzner account with its second factor | No | Yes | Yes |
-| Sheet 1 only | No, needs the data or a drive too | No | No |
-| Sheet 1 and one of your drives | **Yes** | No | No |
-| Sheet 2 only, or Sheet 2 and one of your drives | No | Yes | No |
-| Both sheets | Yes | Yes | No |
-| One of your drives, without Sheet 1 | No | No | No |
-| Control of your unlocked Mac while you use boxbackup | Yes | Yes | No |
+## Verification
 
-This is why the guide keeps Sheet 1 away from the drives and from Sheet 2, and keeps one copy of your files unplugged. `Second Copy` has its own password, so knowing the one you type every week doesn't open it.
-
-## Limits
-
-No backup is perfectly secure. This one can't protect against:
-
-- **Malware on your Mac.** It can read the files on a connected drive and watch you type passwords. Encryption can't help there. The unplugged copy and Hetzner's snapshots still protect you against losing files.
-- **Losing both copies of Sheet 1** without another copy of its passwords. There is no reset.
-- **Hetzner losing or deleting everything.** You then have the drive and `Second Copy`.
-- **What Hetzner can see.** Your account, IP address, upload times, the total size, and the number and size of the encrypted pieces. Not names or contents.
-- **Passwords that boxbackup doesn't make.** Your Mac login, the FileVault recovery key, your Hetzner account and your password manager follow their own rules and can be weaker than 256 bits. On a Mac with Apple silicon, the chip limits password guesses.
-- **Mistakes in restic, rclone or macOS.** Both tools run on the same Mac. A compromised executable can expose data or credentials despite double encryption.
-
-## What you have to trust
-
-- **Release authenticity.** A signed SHA256SUMS covers the installer, helper, emergency program, documentation and offline download hashes. Verify the hash of allowed_signers against a record independent of GitHub before executing downloaded files. The signing key is generated once outside CI and discarded. A new release requires an independently authenticated new signer. A key bundled with untrusted files cannot establish trust by itself. Use hardware-backed MFA, require reviewed changes and passing checks on main, and restrict administrative bypass.
-- **The publishers of restic and rclone.** The installer accepts only the exact files whose SHA-256 is listed here. After that, their own update commands accept newer versions with the publisher's signature. boxbackup then checks who can change the programs and that they are not too old, not their SHA-256.
-- **Your saved inventory.** It proves that no backup was removed or added since you saved it. It can't detect that both the file and its value were replaced with older ones, so keep them in different places. `boxbackup reconnect` relies on your paper record of the newest backup only. Reconnecting cannot prove the complete history. Version 2 records include each expected completion note and unread count. A data-only scan cannot verify history. Keep the newest inventory value separately and never rely on an older matching pair as proof of freshness.
-- **The account at Hetzner.** Whoever controls it can delete everything there, including snapshots. `boxbackup keys` inspects authorization files in the main directory and one level below. It cannot attest to session termination or other access methods.
-
-## What was tested
-
-[`test/scenarios.py`](test/scenarios.py) runs the real program through a terminal, as a person would. It covers setup, backups, restores, a lost Mac, a second Mac, a replaced drive, saved and altered inventories, incomplete and unconfirmed backups, SSH keys added by someone else, the comparison of two drives, crashes and dropped connections, wrong and mistyped passwords, a false server, deleted and damaged data, and recovery from read-only snapshots. [`test/docs.py`](test/docs.py) checks this documentation against the program. Both pass on Linux with the real restic and rclone and the same Python version that Apple ships.
-
-[The workflow](.github/workflows/test.yml) runs all of this on a Mac with Apple silicon at GitHub, with the real installer, encrypted virtual drives and tool updates. See the [latest results](https://github.com/polarkodiak/backup/actions/workflows/test.yml).
-
-**Not tested here:** a real Hetzner Storage Box, a physical drive and your own Mac. The rehearsals in [step 8](README.md#step-8-prove-that-you-can-restore) test exactly those. Do them before you rely on this backup.
+Run `python3 -I test/docs.py`, `python3 -I test/verification.py` and `python3 -I test/invariants.py`. The [Mac workflow](.github/workflows/test.yml) checks the installed program and runs [restore scenarios](test/scenarios.py) on disposable APFS disk images with real restic and rclone. Tests simulate separate physical disks. They do not exercise your hardware, your passwords, disaster logistics or any live provider. Complete the [physical restore drill](README.md#step-8-prove-that-you-can-restore) before relying on the backup.
