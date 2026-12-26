@@ -40,12 +40,20 @@ def blocks(text):
 def main():
     set_value("install.sh", r"(?m)(^SUM_BOXBACKUP=)\S+()$")
     set_value("README.md", r'(echo ")\S+(  install\.sh")')
-    if "--write" not in sys.argv:
-        subprocess.run(["ssh-keygen", "-Y", "verify", "-f", "./allowed_signers", "-I", "release",
-                        "-n", "boxbackup", "-s", "SHA256SUMS.sig"], input=(ROOT / "SHA256SUMS").read_bytes(),
-                       cwd=ROOT, check=True)
-        names = ["README.md", "RECOVERY.md", "SECURITY.md", "backup.py", "emergency.py", "install.sh"]
-        assert (ROOT / "SHA256SUMS").read_text() == "".join(f"{digest(name)}  {name}\n" for name in names)
+    manifest = ROOT / "SHA512SUMS"
+    names = ["README.md", "RECOVERY.md", "SECURITY.md", "backup.py", "emergency.py", "install.sh", "verify.sh"]
+    checks = "".join(f"{hashlib.sha512((ROOT / name).read_bytes()).hexdigest()}  {name}\n" for name in names)
+    if "--write" in sys.argv:
+        manifest.write_text(checks)
+    else:
+        assert manifest.read_text() == checks
+        subprocess.run(["/bin/sh", "./verify.sh"], cwd=ROOT, check=True)
+    for name in ("backup.py", "emergency.py", "install.sh"):
+        for forbidden in ("ssh-keyscan", "ssh-ed25519", "sftp", "your-storagebox", "selfupdate", "self-update", "curl "):
+            assert forbidden not in (ROOT / name).read_text().lower(), (name, forbidden)
+    for tool, pin in b.PINS.items():
+        assert f"SUM_{tool.upper()}={pin}" in (ROOT / "install.sh").read_text()
+        assert pin in (ROOT / "emergency.py").read_text()
     pages = {path.name: path.read_text() for path in ROOT.glob("*.md")}
     for name, text in pages.items():
         assert "@" not in re.sub(r"[\w.]+@[\w.]+", "", text), f"{name} has an unfilled placeholder"
@@ -64,7 +72,8 @@ def main():
                                   + "\n".join(body for _, body in blocks(text))):
             assert command in b.COMMANDS, f"{name}: there is no command boxbackup {command}"
     code, recovery = (ROOT / "backup.py").read_text(), pages["RECOVERY.md"]
-    assert recovery.count(b.PIN) == 2, "RECOVERY.md must show the server identity twice"
+    for value in ("ML-KEM-512", "ML-KEM-768", "ML-KEM-1024", "ML-DSA-87", "SLH-DSA-SHA2-256s"):
+        assert value in pages["SECURITY.md"], value
     for title in re.findall(r"'([A-Z][\w ]+)' in\s+\"?\s*\"?RECOVERY", code):
         assert title in headings(recovery), f"RECOVERY.md has no section {title}"
     joined = re.sub(r'"\s*\n\s*f?"', "", code)
@@ -77,7 +86,7 @@ def main():
             assert message.startswith(outside) or all(part in joined for part in parts), f"No message says {message}"
     for name in b.SKIPPED:
         assert f"`{name}`" in pages["README.md"], f"README.md does not mention {name}"
-    print("PASS documentation: links, commands, messages, SHA-256 values and server identity")
+    print("PASS documentation: links, commands, messages, hashes and strict offline policy")
 
 
 if __name__ == "__main__":
