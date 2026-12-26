@@ -20,6 +20,7 @@ jobs:
       - name: Check the documentation
         run: |
           /usr/bin/python3 test/docs.py
+          /usr/bin/python3 test/verification.py
           /usr/bin/python3 test/invariants.py
       - name: Install as the guide says
         run: |
