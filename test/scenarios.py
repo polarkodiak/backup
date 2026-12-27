@@ -920,12 +920,23 @@ def guide_commands(c):
         zsh.expect(result)
         return zsh.seen[zsh.at:]
     paste(clean, result="% ")
+    if not MAC:
+        # What macOS says about a drive. The ID can change while files are restored.
+        paste('diskutil() { print -r -- "$3"; }', result="% ")
+        paste('plutil() { local p; [[ "$6" == - ]] || { sed -n "s/.*\\"$2\\": \\"\\([^\\"]*\\).*/\\1/p" "$6"; return; }; '
+              'read -r p; [[ -d "$p" ]] || return 1; case $2 in MountPoint) print -r -- "$p";; Internal) print false;; '
+              'FilesystemType) print apfs;; FileVault) print $ENCRYPTED;; '
+              'VolumeUUID) if [[ -n "$SWAPPED" && -n "$(print -r -- "$p"/Restored-*(N))" ]]; then print ${(l:36::0:):-}; '
+              'else cat "${p:h}/.${p:t}"; fi;; esac; }', result="% ")
+        paste("ENCRYPTED=true", result="% ")
     # The server is not the one the page expects. Then none of the later blocks does anything.
     paste(manual[0], ("username: ", c.user), result="verified: NO, stop here")
     before = len(zsh.seen)
     paste(manual[1], result="% ")
     paste(manual[2], result="% ")
-    paste(manual[3], ("Backup ID: ", "x"), ("Path in the backup: ", "/x"), ("Drive to restore to: ", c.spare.name), result="% ")
+    paste(manual[3], ("Backup ID: ", "x"), ("Path in the backup: ", "/x"), ("Drive to restore to: ", c.spare.name),
+          result="The server's identity is not verified")
+    zsh.expect("Restored and verified: NO")
     paste("echo still-here", result="\nstill-here")
     assert not any(f"{word} password: " in zsh.seen[before:] for word in b.NAMES) and "for repository" not in zsh.seen[before:]
     assert not list(c.spare.glob("Restored-*"))
@@ -935,13 +946,6 @@ def guide_commands(c):
     paste(manual[2], restic, result=chosen[:8])
     what, sure = (("Backup ID: ", chosen[:8]), ("Path in the backup: ", str(c.source))), "type RESTORE: "
     if not MAC:
-        # What macOS says about a drive. The ID can change while files are restored.
-        paste('diskutil() { print -r -- "$3"; }', result="% ")
-        paste('plutil() { local p; [[ "$6" == - ]] || { sed -n "s/.*\\"$2\\": \\"\\([^\\"]*\\).*/\\1/p" "$6"; return; }; '
-              'read -r p; [[ -d "$p" ]] || return 1; case $2 in MountPoint) print -r -- "$p";; Internal) print false;; '
-              'FilesystemType) print apfs;; FileVault) print $ENCRYPTED;; '
-              'VolumeUUID) if [[ -n "$SWAPPED" && -n "$(print -r -- "$p"/Restored-*(N))" ]]; then print ${(l:36::0:):-}; '
-              'else cat "${p:h}/.${p:t}"; fi;; esac; }', result="% ")
         paste("ENCRYPTED=false", result="% ")
 
     def nothing(name, *replies, says):

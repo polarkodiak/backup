@@ -428,7 +428,8 @@ You need the paper sheets and an encrypted drive to restore to. In Disk Utility,
    drive() { [[ "/Volumes/$TO" -ef "$(about MountPoint)" && "$(about Internal) $(about FilesystemType) $(about FileVault)" == "false apfs true" ]] && about VolumeUUID; }
    SURE= DONE= DRIVE=$(drive)
    SOURCE=$(plutil -extract uuid raw -o - "$HOME/.rrbackup/state.json" 2>/dev/null)
-   if (( ${#DRIVE} != 36 )); then echo "Not an encrypted external drive: $TO"
+   if [[ -z "$VERIFIED" ]]; then echo "The server's identity is not verified"
+   elif (( ${#DRIVE} != 36 )); then echo "Not an encrypted external drive: $TO"
    elif [[ "$DRIVE" == "$SOURCE" ]]; then echo "This is the drive you back up: $TO"
    else read -r "SURE?Restore to $TO, ID $DRIVE. If your originals are not on that drive, type RESTORE: "; fi
    [[ -n "$VERIFIED" && "$SURE" == RESTORE && -n "$SID" && -n "$FROM" && "$(drive)" == "$DRIVE" ]] && DEST=$(mktemp -d "/Volumes/$TO/Restored-XXXXXXXX") &&
@@ -437,6 +438,7 @@ You need the paper sheets and an encrypted drive to restore to. In Disk Utility,
    echo "Restored and verified: ${DONE:-NO}"
    ```
 
+   - `The server's identity is not verified`: nothing was restored. Start again at point 3.
    - `Not an encrypted external drive`: nothing was restored. Compare the name with the one in Finder, and check in Disk Utility that the drive is external, connected, unlocked and APFS (Encrypted). Then paste the block again.
    - `This is the drive you back up`: nothing was restored. Use a different drive. This Mac can only tell if it still has its records. Otherwise make sure yourself before you type `RESTORE`.
    - `Restored and verified: NO` after files were restored: don't rely on that folder. Read the message above it, check that the drive is still connected and paste the block again. It makes a new folder.
