@@ -602,12 +602,12 @@ def comparing(c):
           status=1, has="two separate folders")
     # Files copied back from an offline copy to a drive, as RECOVERY.md describes.
     assert (c.source / ".TemporaryItems").is_dir() and not (copy / ".TemporaryItems").exists()
-    (c.source / "Trips/not a companion").rename(copy / "Trips/aside")
+    shutil.move(c.source / "Trips/not a companion", copy / "Trips/aside")
     c.run("compare", ("the originals: ", target), ("the copy: ", c.source.name), status=3, has="missing in the copy: ")
-    (copy / "Trips/aside").rename(c.source / "Trips/not a companion")
-    (c.source / "Trips/._not a companion").rename(c.work / "aside")
+    shutil.move(copy / "Trips/aside", c.source / "Trips/not a companion")
+    shutil.move(c.source / "Trips/._not a companion", c.work / "aside")
     c.run("compare", ("the originals: ", target), ("the copy: ", c.source.name), has="SAME. ", lacks="only in the copy")
-    (c.work / "aside").rename(c.source / "Trips/._not a companion")
+    shutil.move(c.work / "aside", c.source / "Trips/._not a companion")
     # At the top of a drive macOS manages these folders. Anywhere else they are ordinary ones.
     kept = copy / "Trips/.TemporaryItems"
     kept.rename(copy / "aside")
