@@ -93,7 +93,8 @@ class Terminal:
         time.sleep(.1)
         os.write(self.fd, reply.encode() + b"\n")
 
-    def finish(self, limit=120):
+    def finish(self, limit=300):
+        """The limit only finds a program that hangs. A busy test machine can need minutes for a large restore."""
         end = time.time() + limit
         while self.read():
             if time.time() > end:
