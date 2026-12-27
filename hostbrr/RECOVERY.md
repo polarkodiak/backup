@@ -234,16 +234,16 @@ Backups that existed are gone, or your paper record is newer than the newest onl
 
 The same applies if only a note is gone or changed. With every backup, boxbackup stores a note that says whether it is complete, and it never changes that note.
 
-To see whether what is left can still be read, use the command below. It proves nothing about what is gone. `boxbackup restore` still works for the backups that are left.
-
-```sh
-boxbackup check --data-only
-```
-
 1. **Leave your drive and `Second Copy` unplugged** until you know that this Mac is safe.
 2. [Lock someone out](#lock-someone-out).
 3. If you suspect malware on the Mac, erase the Mac and [set it up as a new one](#use-a-new-mac). Erase no other drive.
-4. Go to [If the online backup is gone](#if-the-online-backup-is-gone).
+4. On a Mac you trust, `boxbackup list` shows which backups are left. You can still restore from them. To see whether everything that is left can be read, use the command below. It proves nothing about what is gone, and it works only on a Mac with records of this backup.
+
+   ```sh
+   boxbackup check --data-only
+   ```
+
+5. Go to [If the online backup is gone](#if-the-online-backup-is-gone).
 
 ### Unknown backups
 
