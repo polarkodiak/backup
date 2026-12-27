@@ -60,7 +60,7 @@ Do the steps in order and finish each one before starting the next. If you see s
 5. Check the installer. The answer must be exactly `install.sh: OK`. If it isn't, stop, delete the folder and the ZIP, and download again. This detects a damaged download. If someone you trust, such as an auditor, gave you the installer's SHA-256 separately, it must also be the same as the one in this command.
 
    ```sh
-   echo "987dc1d660dae0e64b2b7adc8d21c3ff43d303640c3c0a88d558335a31d9ce31  install.sh" | shasum -a 256 -c
+   echo "8183e1c8e1caabf7de2db65642f5765f9ebc238953abb462edba392379f5a684  install.sh" | shasum -a 256 -c
    ```
 
 6. Install. Type your Mac login password when asked. Nothing appears as you type.
@@ -304,7 +304,7 @@ The old copy stays until the new one has proven itself. Never delete it first, e
 2. Connect and unlock `Second Copy`. If it has too little space for another full copy, stop. Use a larger empty drive, or an additional one, [erased and encrypted](#erase-a-drive-and-encrypt-it) with the **Copy** password.
 3. Restore everything and compare it, as in points 2 to 5 of [step 8](#step-8-prove-that-you-can-restore). You need `RESTORE COMPLETE` and then `SAME`.
 4. Open several files of every kind in the new folder, old ones and new ones. `SAME` means that the copy matches your drive. It can't tell whether the files on your drive are still good.
-5. Only now delete the oldest `Restored-…` folder, and only if you need the space. If it holds older versions that you may still need, first run `rrbackup check` and wait for `FULL CHECK COMPLETE`. That proves that the online backup is intact and that no backup is missing.
+5. Only now delete the oldest `Restored-…` folder, and only if you need the space. It holds older versions of files that you have changed or deleted since. Once it is gone, those are only at HostBrr, and nothing brings them back if HostBrr loses them. To be safe, keep one folder from each year, on an additional drive if necessary. Before you delete one, run `rrbackup check` and wait for `FULL CHECK COMPLETE`. That proves that the online backup is intact and that no backup is missing.
 6. Eject and unplug the drive.
 
 ### Update the tools

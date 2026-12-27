@@ -337,6 +337,66 @@ def second_mac(c):
     c.backup(has="Backup 5 ", lacks="no record of")
 
 
+def cut_off(c):
+    """A run ends after the note about its backup was stored, but before this Mac has recorded that."""
+    c.start()
+    c.backup()
+    box = c.box()
+    name = b.run([str(TOOLS / "rclone"), "backend", "encode", "secret:", "restic/snapshots"], box.env).decode()
+    folder = c.folder / "backup" / name.strip().strip('[]" \n')
+    before = len(list(folder.iterdir()))
+    random_file(c.source / "later.bin", 1_000_000)
+    terminal = c.begin("backup", c.proof(), *c.secrets())
+    end = time.time() + 60
+    while len(list(folder.iterdir())) < before + 2 and time.time() < end:
+        terminal.read(.01)
+    os.killpg(terminal.pid, signal.SIGKILL)
+    c.finish(terminal)
+    c.settle()
+    assert len(list(folder.iterdir())) == before + 2 and c.state()["snapshots"][-1]["unread"] is None
+    # This is how the person continues: with the value on paper, which is from before that run.
+    c.backup(("to stop: ", "MINE"), has=("no record of", "Backup 3 ", "BACKUP COMPLETE"))
+    c.run("check", *c.secrets(), has="FULL CHECK COMPLETE")
+
+    # The same, but the records already hold the backup without its note, and the person has their value.
+    state = c.state()
+    state["snapshots"][-1].update(status_id=None, unread=None)
+    c.records.write_text(json.dumps(state))
+    raw = c.records.read_bytes()
+    c.saved[c.home] = b.digest(raw)
+    c.run("check", *c.secrets(), has="FULL CHECK COMPLETE", lacks="STOP")
+    assert c.records.read_bytes() == raw
+    c.backup(has=("is marked complete. This Mac had not recorded that yet", "Backup 4 "), lacks="no record of")
+    assert [row["unread"] for row in c.state()["snapshots"]] == [None, 0, 0, 0, 0], c.state()
+    c.backup(has="Backup 5 ", lacks="had not recorded")
+
+
+def rewritten(c):
+    """Another program with all passwords changes the stored data during a check. The list of backups stays the same."""
+    c.start()
+    c.backup()
+    box, extra = c.box(), c.work / "extra.bin"
+    for command, note in (("check", "check.json"), ("check --data-only", "data.json")):
+        random_file(extra, 1_000_000)
+        terminal = c.begin(command, *c.secrets())
+        terminal.expect("Part 2 of 3")
+        os.killpg(terminal.pid, signal.SIGSTOP)
+        try:
+            before, listed = box.stored(), set(box.snapshots())
+            added = json.loads(box.restic("backup", "--json", str(extra)).splitlines()[-1])["snapshot_id"]
+            # rrbackup's own connection can't do this, because it is append-only.
+            b.run([part.replace(" --append-only", "") for part in box.command("forget", added)], box.env, box.password)
+            assert box.stored() != before and set(box.snapshots()) == listed
+        finally:
+            os.killpg(terminal.pid, signal.SIGCONT)
+        seen = c.finish(terminal)
+        assert terminal.status == 1 and "The stored data changed during the check" in seen, seen[-2000:]
+        assert "Then run: rrbackup " + command in seen and "COMPLETE" not in seen and "DATA CHECKED" not in seen, seen[-2000:]
+        assert not (c.home / ".rrbackup" / note).exists() and not (c.home / ".rrbackup/checked.txt").exists()
+        c.settle()
+    c.run("check", *c.secrets(), has="FULL CHECK COMPLETE")
+
+
 def sample_interrupted(c):
     """If the check after an upload is cut off, that backup is known but not called complete."""
     c.start()
@@ -523,7 +583,21 @@ def ssh_keys(c):
           has=("This login also accepts SSH keys", "Nothing was changed"))
     shutil.rmtree(c.root / ".ssh")
     c.settle()
+    # A folder that can't be read may hide a key.
+    (c.root / ".ssh").mkdir()
+    c.settle()
+    c.extra["hidden_keys"] = True
+    hidden = "folder for SSH keys that can't be read"
+    c.run("start", *c.login, ("back up: ", c.source.name), ("continue: ", "NEW"), *c.secrets(), status=1,
+          has=(hidden, "Nothing was changed"))
+    c.extra = {}
     c.start()
+    c.extra["hidden_keys"] = True
+    c.backup(status=1, has=(hidden, "Nothing was changed"), lacks="BACKUP COMPLETE")
+    c.run("list", *c.secrets(), status=1, has=("WARNING: This login has a " + hidden, "no backups of a drive here yet"))
+    c.extra = {}
+    shutil.rmtree(c.root / ".ssh")
+    c.settle()
     for place in places:
         (c.store / place / ".ssh").mkdir()
         (c.store / place / ".ssh/authorized_keys2").write_text("ssh-ed25519 AAAA someone")
@@ -563,7 +637,7 @@ def comparing(c):
 
     def result(**expected):
         return c.run("compare", ("the originals: ", c.source.name), ("the copy: ", target), **expected)
-    result(has="SAME. All 7 files", lacks="DIFFERENT")
+    result(has=("SAME. All 7 files", "Permissions and creation dates were not compared"), lacks="DIFFERENT")
     # The same folders can be given as full paths.
     c.run("compare", ("the originals: ", str(c.source) + "/"), ("the copy: ", str(copy)), has="SAME. ")
     first = copy / "Trips/Day One.txt"
@@ -843,8 +917,21 @@ def guide_commands(c):
     paste(manual[1], *[(f"{n} password: ", c.pw[n]) for n in ("Access", "Crypt", "Salt")], result="% ")
     restic = ("password for repository: ", c.pw["Restic"])
     paste(manual[2], restic, result=chosen[:8])
-    paste(manual[3], ("Backup ID: ", chosen[:8]), ("Path in the backup: ", str(c.source)),
-          ("Drive to restore to: ", c.spare.name), restic, result="Summary: Restored")
+    what = ("Backup ID: ", chosen[:8]), ("Path in the backup: ", str(c.source))
+    # Nothing is restored to a drive that isn't there or isn't encrypted.
+    plain = c.volumes.plain if MAC else c.spare
+    if not MAC:
+        paste('diskutil() { print -r -- "$3"; }', result="% ")
+        paste('plutil() { local p; read -r p; [[ -d "$p" ]] || return 1; case $2 in MountPoint) print -r -- "$p";; '
+              'Internal) print false;; FilesystemType) print apfs;; FileVault) print $ENCRYPTED;; esac; }', result="% ")
+        paste("ENCRYPTED=false", result="% ")
+    for name in ("Not Connected", plain.name, c.spare.name + "/inside", ".."):
+        paste(manual[3], *what, ("Drive to restore to: ", name), result="drive: NO, nothing is restored")
+        paste("echo nothing-asked", result="\nnothing-asked")
+    assert not [*c.spare.glob("Restored-*"), *plain.glob("Restored-*")]
+    if not MAC:
+        paste("ENCRYPTED=true", result="% ")
+    paste(manual[3], *what, ("Drive to restore to: ", c.spare.name), restic, result="Summary: Restored")
     zsh.expect("% ")
     paste("exit", result="% ")
     paste("echo left:$RCLONE_CONFIG_SECRET_TYPE:", result="left::")
@@ -1056,7 +1143,8 @@ class MacVolumes:
 SCENARIOS = (interrupted, setup_interrupted, comparing, changed_inventory, inventory_recovery, unread, second_mac,
              sample_interrupted, interrupted_check, routine, ssh_keys, new_mac, wrong_passwords, attacked, finding,
              damaged, old_records, restore_choices, capitals, lost_mac, drive_replaced, damaged_records,
-             typed_from_paper, wrong_answers, protected, guide_commands, few_connections, occupied, earlier_version)
+             typed_from_paper, wrong_answers, protected, guide_commands, few_connections, occupied, earlier_version,
+             cut_off, rewritten)
 ONLY = {few_connections: HOSTBRR, earlier_version: HETZNER}
 
 

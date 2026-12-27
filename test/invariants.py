@@ -199,6 +199,20 @@ class Connection(unittest.TestCase):
                 b.connect(b.PROVIDERS["hetzner"], "u1-sub1")
             clear.assert_called_once()
 
+    def test_late_note(self):
+        """A note that arrives after the records were saved is accepted. A known one can't change or disappear."""
+        box = Mock(lost=set())
+        early, late, partial = row(1, status_id=None, unread=None), A, row(1, unread=3)
+        for recorded, online, good in ((early, late, True), (early, partial, True), (early, early, True), (late, late, True),
+                                       (late, early, False), (late, partial, False), (partial, late, False),
+                                       (late, row(1, status_id="9" * 64), False)):
+            state = dict(format=2, snapshots=[b.entry(recorded)])
+            with self.subTest(recorded=recorded["unread"], online=online["unread"]):
+                if good:
+                    b.same_status(box, state, rows(online))
+                else:
+                    self.assertRaises(b.Stop, b.same_status, box, state, rows(online))
+
     def test_unreadable_keys(self):
         """A folder that hides SSH keys is not mistaken for one without any."""
         for status, expected in ((3, []), (1, None)):

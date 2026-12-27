@@ -164,7 +164,7 @@ First run the same command again, unless the message says `DANGER` or that backu
 | `DANGER: this server is not…` | See [Server identity](#server-identity). |
 | `The server refused the login` | See [Login refused](#login-refused). |
 | `The folder for the backup already holds other files` | See [Other files are in the way](#other-files-are-in-the-way). |
-| `This login also accepts SSH keys` or `there is a folder for SSH keys that can't be read` | See [SSH keys](#ssh-keys). |
+| `This login also accepts SSH keys` or `This login has a folder for SSH keys that can't be read` | See [SSH keys](#ssh-keys). |
 | `These files changed meanwhile` | Someone may be connected right now. [Lock someone out](#lock-someone-out). |
 | `Found no backup that these Crypt and Salt passwords open` | You may be using sheets from another backup, or the backup was deleted. Never run `start` for an existing backup. If the sheets are right, see [Backups are missing](#backups-are-missing). |
 | `The Restic password does not open this backup` | You may be using Sheet 1 from another backup. |
@@ -184,6 +184,7 @@ First run the same command again, unless the message says `DANGER` or that backu
 | `These backups were made from` | The drive needs the same name as before. In Finder, rename it, eject it and connect it again. |
 | `the newest backup is not known to be complete`, `NOT CONFIRMED` or `FILES MAY BE MISSING` | See [Incomplete backups](#incomplete-backups). |
 | `Could not confirm the backup` | The files are stored, but the note that the backup is complete is not. Run `rrbackup backup` again. |
+| `The stored data changed during the check` | Another Mac was making a backup, or something else changed the online storage. Wait until no other Mac is backing up and run the check again. If it happens again without another Mac, [lock someone out](#lock-someone-out). |
 | `There is no recent interrupted check` | Run `rrbackup check` without `--continue`. |
 | `This backup is from a case-sensitive drive` | [Erase an empty drive](README.md#erase-a-drive-and-encrypt-it) as **APFS (Case-sensitive, Encrypted)** and restore to it. |
 | `DIFFERENT` | See [The copy is different](#the-copy-is-different). |
@@ -255,10 +256,11 @@ If the message is `Some of these are not backups of your drive`, rrbackup didn't
 
 ### SSH keys
 
-An SSH key lets someone log in to the online storage without a password, and a new password doesn't change that. This guide never uses one. While one is there, rrbackup doesn't set up or make a backup. Restoring still works.
+An SSH key lets someone log in to the online storage without a password, and a new password doesn't change that. This guide never uses one. While one is there, or while the folder for them can't be read, rrbackup doesn't set up or make a backup. Restoring still works.
 
 - **You added it yourself**, for something else: move that use to a different account, then run `rrbackup keys` and type `DISABLE`.
 - **It is there at the first setup**, in storage you have only just ordered: run `rrbackup keys` and type `DISABLE`. Then run `rrbackup start` again.
+- **The folder can't be read:** someone may have hidden a key there. Ask HostBrr to tell you what is in the folder `.ssh` and to remove it. If you didn't make it yourself, treat it as the next point says.
 - **None of these:** someone has had your password. [Lock someone out](#lock-someone-out).
 
 `rrbackup keys` looks in the folder `.ssh` of your Storagebox, where the server looks for them. It looks for files whose names start with `authorized_keys` and leaves all others alone. The keys are renamed, not deleted. Someone who is already connected stays connected, which is why [Lock someone out](#lock-someone-out) has more steps than this.
@@ -413,9 +415,15 @@ You need the paper sheets and an encrypted drive to restore to. In Disk Utility,
    read -r "SID?Backup ID: "
    read -r "FROM?Path in the backup: "
    read -r "TO?Drive to restore to: "
-   [[ -n "$VERIFIED" && -n "$SID" && -n "$FROM" && -n "$TO" ]] && DEST=$(mktemp -d "/Volumes/$TO/Restored-XXXXXXXX") &&
+   about() { diskutil info -plist "/Volumes/$TO" | plutil -extract "$1" raw -o - - 2>/dev/null; }
+   SAFE=
+   [[ "/Volumes/$TO" -ef "$(about MountPoint)" && "$(about Internal) $(about FilesystemType) $(about FileVault)" == "false apfs true" ]] && SAFE=yes
+   echo "Encrypted external drive: ${SAFE:-NO, nothing is restored}"
+   [[ -n "$VERIFIED" && -n "$SAFE" && -n "$SID" && -n "$FROM" ]] && DEST=$(mktemp -d "/Volumes/$TO/Restored-XXXXXXXX") &&
      restic -r rclone:secret:restic restore "$SID:$FROM" --no-lock --verify --exclude-xattr com.apple.macl --exclude-xattr com.apple.provenance --overwrite never --target "$DEST"
    ```
+
+   If it says `Encrypted external drive: NO`, nothing is restored. Compare the name with the one in Finder, and check in Disk Utility that the drive is external, connected, unlocked and APFS (Encrypted). Then paste the block again.
 
 7. After `Summary: Restored`, open the new folder on that drive. Then leave the clean shell, which forgets the passwords, and close the Terminal window.
 

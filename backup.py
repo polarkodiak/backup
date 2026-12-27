@@ -447,12 +447,13 @@ def connect(provider, login, first="Access", login_only=False, writing=False):
                    f"{first} password.\n" + last_line(error))
     if not login_only and any(item["Name"] == ".ssh" for item in box.top):
         found = box.login_keys()
-        warning = ("This login also accepts SSH keys, which rrbackup never uses. Whoever has such a key can delete the\n"
-                   "backup, even after you change the password. See 'SSH keys' in RECOVERY.md.")
-        require(not found or not writing, warning + "\nNothing was changed.")
-        if found or found is None:
-            print("\nWARNING: " + (warning if found else "there is a folder for SSH keys that can't be read. "
-                                                         "See 'SSH keys' in RECOVERY.md."), flush=True)
+        warning = ("This login also accepts SSH keys, which rrbackup never uses." if found else
+                   "This login has a folder for SSH keys that can't be read, so a key may be hidden there.")
+        warning += (" Whoever has such a key can\ndelete the backup, even after you change the password. "
+                    "See 'SSH keys' in RECOVERY.md.")
+        require(found == [] or not writing, warning + "\nNothing was changed.")
+        if found != []:
+            print("\nWARNING: " + warning, flush=True)
     return box
 
 
@@ -581,6 +582,10 @@ class Box:
             row["status_id"], row["unread"] = found[0] if len(found) == 1 else (None, None)
         self.lost = set(notes)
         return result
+
+    def stored(self):
+        """A value that changes if a file with backup data is added or removed. Their names depend on their contents."""
+        return digest(" ".join(sorted(self.restic("list", "packs", "--no-lock").decode().split())).encode())
 
     def confirm(self, snapshot, unread):
         """Store with the backup, encrypted like it, whether it is complete. Every Mac can then see it.
@@ -737,13 +742,20 @@ def entry(row):
                 status_id=row["status_id"], unread=row["unread"])
 
 
+def noted_later(item, row):
+    """Whether a backup got its note after these records were saved. That happens if the run that made it was cut
+    off in between, or was still going on another Mac. Nobody can write a note without Crypt, Salt and Restic."""
+    return item["status_id"] is None and row["status_id"] is not None
+
+
 def same_status(box, state, rows):
     """Stop if a note about a backup's completeness is not the one in the records, or outlived its backup."""
     require(not box.lost, f"{len(box.lost)} backup(s) are gone, although the notes about them are still there.\n"
                           "See 'Backups are missing' in RECOVERY.md.")
     for item in state["snapshots"] if state["format"] > 1 else ():
         row = rows.get(item["id"])
-        require(not row or (row["status_id"], row["unread"]) == (item["status_id"], item["unread"]),
+        require(not row or noted_later(item, row)
+                or (row["status_id"], row["unread"]) == (item["status_id"], item["unread"]),
                 f"The note about whether the backup of {item['time']} is complete was changed or deleted.\n"
                 "See 'Backups are missing' in RECOVERY.md.")
 
@@ -843,6 +855,12 @@ def backup():
     if state["format"] == 1:
         # Older records don't say how complete each backup is. From now on they do.
         state.update(format=2, snapshots=[entry(rows[item["id"]]) for item in state["snapshots"]])
+    for item in state["snapshots"]:
+        row = rows[item["id"]]
+        if noted_later(item, row):
+            print(f"The backup of {item['time']} is marked {completeness(row)}. This Mac had not recorded that yet, because the\n"
+                  "run that made it was cut off or was still going. It is recorded now.")
+            item.update(status_id=row["status_id"], unread=row["unread"])
     if extra:
         accept(state, extra)
     before = numbered(rows)
@@ -1073,7 +1091,7 @@ def check(resume=False, data_only=False):
     else:
         same_history(box, state, rows)
     path = ROOT / ("data.json" if data_only else "check.json")
-    same = dict(repository=state["repository"], ids=sorted(rows), parts=PARTS)
+    same = dict(repository=state["repository"], ids=sorted(rows), stored=box.stored(), parts=PARTS)
     days = earlier_parts(path, same) if resume else {}
     require(days or not resume, "There is no recent interrupted check of these backups. Use: rrbackup check")
     if not resume and os.path.lexists(path):
@@ -1094,11 +1112,16 @@ def check(resume=False, data_only=False):
                              + " --data-only" * data_only + "\nOtherwise see 'Damaged backup' in RECOVERY.md.")
         days[part] = datetime.date.today().isoformat()
         write_private(path, json.dumps(dict(same, days=days)).encode())
+    if not data_only:
+        same_history(box, state, box.snapshots())
+    if box.stored() != same["stored"]:
+        path.unlink()
+        raise Stop("The stored data changed during the check, so not all of it was read. Make sure that no other Mac\n"
+                   "is making a backup. Then run: rrbackup check" + " --data-only" * data_only)
     if data_only:
         path.unlink()
         print("\nDATA CHECKED. What is stored can be read. This doesn't prove that no backup is missing.")
         return
-    same_history(box, state, box.snapshots())
     write_private(ROOT / "checked.txt", min(days.values()).encode())
     path.unlink()
     backups = numbered(rows)
@@ -1421,7 +1444,8 @@ def compare_folders(offline=False):
     if offline:
         require(offline_copy(one, two) == volumes, "One of the drives changed. Start the comparison again.")
         print("The copy is on a different physical drive, and both drives are encrypted.")
-    print(f"SAME. All {done['files']:,} files ({size(done['bytes'])}) have the same names, contents, dates and tags.")
+    print(f"SAME. All {done['files']:,} files ({size(done['bytes'])}) have the same names, contents, dates and tags.\n"
+          "Permissions and creation dates were not compared.")
 
 
 COMMANDS = {

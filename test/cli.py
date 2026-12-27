@@ -24,6 +24,9 @@ b.PARTS = config.get("parts", 3)
 if MAC and config.get("separate"):
     # All drives of these tests are on one disk image. test/mac.py looks at the real devices.
     b.physical_drives = lambda volume: {str(volume)}
+if config.get("hidden_keys"):
+    # The test server shows a folder without read permission as empty. A real OpenSSH server refuses to list it.
+    b.Box.login_keys = lambda box, folder="": None
 if config.get("filevault") is not None:
     b.filevault_on = lambda: config["filevault"]
 if not MAC:
