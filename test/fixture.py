@@ -87,11 +87,28 @@ class Terminal:
                 raise AssertionError(f"Expected {text!r}, saw:\n{self.seen[-3000:]}")
         self.at = self.seen.index(text, self.at) + len(text)
 
+    def send(self, data, limit=90):
+        """Type or paste. Like Terminal, this goes on reading meanwhile. Otherwise, with a longer text, the shell
+        could wait until its output is read while this waits until the shell reads."""
+        end = time.time() + limit
+        os.set_blocking(self.fd, False)
+        try:
+            while data:
+                self.read(0)
+                try:
+                    data = data[os.write(self.fd, data[:256]):]
+                except BlockingIOError:
+                    time.sleep(.01)
+                if data and time.time() > end:
+                    raise AssertionError(f"Could not send {data[:200]!r}, saw:\n{self.seen[-3000:]}")
+        finally:
+            os.set_blocking(self.fd, True)
+
     def answer(self, prompt, reply):
         self.expect(prompt)
         # Password prompts flush earlier input, so wait until they have switched echo off.
         time.sleep(.1)
-        os.write(self.fd, reply.encode() + b"\n")
+        self.send(reply.encode() + b"\n")
 
     def finish(self, limit=300):
         """The limit only finds a program that hangs. A busy test machine can need minutes for a large restore."""
@@ -99,7 +116,11 @@ class Terminal:
         while self.read():
             if time.time() > end:
                 raise AssertionError(f"Did not finish:\n{self.seen[-3000:]}")
-        self.status = os.waitstatus_to_exitcode(os.waitpid(self.pid, 0)[1])
+        while not (done := os.waitpid(self.pid, os.WNOHANG))[0]:
+            if time.time() > end:
+                raise AssertionError(f"Did not end:\n{self.seen[-3000:]}")
+            time.sleep(.02)
+        self.status = os.waitstatus_to_exitcode(done[1])
         os.close(self.fd)
         return self.seen
 

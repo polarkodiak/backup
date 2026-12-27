@@ -914,7 +914,7 @@ def guide_commands(c):
             body = body.replace(old, str(new))
         time.sleep(.5)
         # Terminal sends pasted text like this.
-        os.write(zsh.fd, b"\x1b[200~" + body.rstrip().encode() + b"\x1b[201~\n")
+        zsh.send(b"\x1b[200~" + body.rstrip().encode() + b"\x1b[201~\n")
         for prompt, reply in replies:
             zsh.answer(prompt, reply)
         zsh.expect(result)
@@ -974,7 +974,7 @@ def guide_commands(c):
     zsh.expect("% ")
     paste("exit", result="% ")
     paste("echo left:$RCLONE_CONFIG_SECRET_TYPE:", result="left::")
-    os.write(zsh.fd, b"exit\n")
+    zsh.send(b"exit\n")
     zsh.finish()
     assert "unread-0" in zsh.seen and "of-" + chosen[:20] in zsh.seen, "the page explains how to see completeness"
     manual, = c.spare.glob("Restored-*")
