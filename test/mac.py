@@ -16,7 +16,7 @@ from scenarios import MacVolumes, attribute
 
 if sys.platform != "darwin" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
     sys.exit("This test runs only on GitHub's disposable Macs.")
-PLACE = Path("/Library/BoxBackup")
+PLACE = Path("/Library/RRBackup")
 
 
 def refuses(text, function, *args):
@@ -37,8 +37,8 @@ def installed():
     assert b.TOOLS == PLACE / "tools", b.TOOLS
     b.check_tools()
     b.check_versions(b.base_environment())
-    assert shell("command -v boxbackup").strip() == str(PLACE / "boxbackup")
-    assert "rescue" in shell("boxbackup --help")
+    assert shell("command -v rrbackup").strip() == str(PLACE / "rrbackup")
+    assert "rescue" in shell("rrbackup --help")
     for change, undo in (("chmod g+w", "chmod g-w"), (f"chown {os.getuid()}", "chown root")):
         subprocess.run(f"sudo {change} {PLACE}/tools/rclone", shell=True, check=True)
         refuses("unprotected", b.check_tools)
@@ -55,10 +55,10 @@ def installed():
 def ordinary_use():
     with tempfile.TemporaryDirectory() as home:
         env = dict(HOME=home, PATH="/usr/bin:/bin", TERM="xterm-256color", LANG="en_US.UTF-8")
-        terminal = Terminal([str(PLACE / "boxbackup"), "backup"], env)
+        terminal = Terminal([str(PLACE / "rrbackup"), "backup"], env)
         seen = terminal.finish()
         assert terminal.status == 1 and "has no backup set up" in seen, seen
-        terminal = Terminal([str(PLACE / "boxbackup"), "passwords"], env)
+        terminal = Terminal([str(PLACE / "rrbackup"), "passwords"], env)
         terminal.answer("or HostBrr? ", "Hetzner")
         terminal.expect("press Return to erase")
         os.write(terminal.fd, b"\n")
@@ -121,7 +121,7 @@ def foreign_drive():
             attribute(new / "Trips/caf\u00e9.txt", "blue")
 
             def compare(status, text):
-                terminal = Terminal([str(PLACE / "boxbackup"), "compare"], env)
+                terminal = Terminal([str(PLACE / "rrbackup"), "compare"], env)
                 terminal.answer("the originals: ", name)
                 terminal.answer("the copy: ", str(new.resolve()))
                 seen = terminal.finish()

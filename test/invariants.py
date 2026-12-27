@@ -14,7 +14,7 @@ from fixture import b
 
 
 def row(i, **changes):
-    return dict(dict(id=str(i)*64, paths=["/Volumes/Test"], tags=["drive"], hostname="boxbackup", unread=0,
+    return dict(dict(id=str(i)*64, paths=["/Volumes/Test"], tags=["drive"], hostname="rrbackup", unread=0,
                      status_id=str(i + 5)*64, time=f"2026-01-0{i}T10:00:00Z"), **changes)
 
 

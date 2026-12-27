@@ -1,6 +1,6 @@
 # Encrypted backup of an external Mac drive
 
-boxbackup backs up one external drive to online storage. Your files are encrypted twice on your Mac before they leave it, with passwords stronger than 256 bits. It is for Macs with Apple silicon (M1 or later) and macOS 26 or later.
+rrbackup backs up one external drive to online storage. Your files are encrypted twice on your Mac before they leave it, with passwords stronger than 256 bits. It is for Macs with Apple silicon (M1 or later) and macOS 26 or later.
 
 It works with two providers. **Choose one and follow only its guide.** Each guide is complete, from securing the Mac to getting your files back.
 
@@ -17,7 +17,7 @@ It works with two providers. **Choose one and follow only its guide.** Each guid
 
 If you are not sure, choose Hetzner. Its snapshots protect the online backup even from someone who has your storage password. With HostBrr, that protection comes only from the offline copy, so choose it only if you will really renew that copy every month.
 
-**Already set up?** Stay with the guide you started with. boxbackup knows one backup per user account on a Mac. A move to the other provider is a new backup that starts with today's files. The section "Start a new backup" on the recovery page explains it. Keep the old one until the new one has proven itself.
+**Already set up?** Stay with the guide you started with. rrbackup knows one backup per user account on a Mac. A move to the other provider is a new backup that starts with today's files. The section "Start a new backup" on the recovery page explains it. Keep the old one until the new one has proven itself.
 
 ## What is in this repository
 
@@ -29,4 +29,4 @@ If you are not sure, choose Hetzner. Its snapshots protect the online backup eve
 | [`install.sh`](install.sh) | The installer. It accepts only files with a known SHA-256 |
 | [`test`](test) | The tests, which run for both providers |
 
-In December 2026 this repository briefly held an offline edition, which backs up only to a second drive at home. It is kept [in the history](https://github.com/polarkodiak/backup/tree/6ba7ba6c730088be27b12e3c3338d8cf91c48ae4).
+In December 2026 this repository briefly held an offline edition, which backs up only to a second drive at home. The program was called boxbackup then. That edition is kept [in the history](https://github.com/polarkodiak/backup/tree/6ba7ba6c730088be27b12e3c3338d8cf91c48ae4).

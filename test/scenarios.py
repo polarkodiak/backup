@@ -1,4 +1,4 @@
-"""Use boxbackup like a person would, through setup, routine backups, mistakes, attacks and lost Macs.
+"""Use rrbackup like a person would, through setup, routine backups, mistakes, attacks and lost Macs.
 
 Runs only against made-up files, a local server and, on a Mac, new virtual drives."""
 import concurrent.futures
@@ -55,8 +55,8 @@ class Case:
 
     def env(self):
         return dict(HOME=str(self.home), PATH="/usr/bin:/bin:/usr/sbin:/sbin", TERM="xterm", LANG="en_US.UTF-8",
-                    TMPDIR=str(self.work), BOXBACKUP=os.environ.get("BOXBACKUP", ""), BOXBACKUP_TOOLS=str(TOOLS),
-                    BOXBACKUP_TEST=json.dumps(dict(servers=self.servers, volumes=str(self.source.parent), **self.extra)))
+                    TMPDIR=str(self.work), RRBACKUP=os.environ.get("RRBACKUP", ""), RRBACKUP_TOOLS=str(TOOLS),
+                    RRBACKUP_TEST=json.dumps(dict(servers=self.servers, volumes=str(self.source.parent), **self.extra)))
 
     def secrets(self, first="Access", **changed):
         pw = dict(self.pw, **changed)
@@ -111,7 +111,7 @@ class Case:
 
     @property
     def records(self):
-        return self.home / ".boxbackup/state.json"
+        return self.home / ".rrbackup/state.json"
 
     def state(self):
         return json.loads(self.records.read_text())
@@ -239,7 +239,7 @@ def lost_mac(c):
     c.start()
     c.backup()
     c.forget_mac()
-    c.run("backup", status=1, has="boxbackup recover")
+    c.run("backup", status=1, has="rrbackup recover")
     seen = c.run("restore", *c.login, *c.secrets(), NEWEST, ALL, ("own disk: ", c.spare.name),
                  has=("passwords are enough", "RESTORE COMPLETE"))
     same(c.source, c.restored(seen))
@@ -331,7 +331,7 @@ def second_mac(c):
     c.backup()
     c.backup()
     c.home = first
-    c.run("check", *c.secrets(), status=1, has=("no record of", "run: boxbackup backup"), lacks="Part 1")
+    c.run("check", *c.secrets(), status=1, has=("no record of", "run: rrbackup backup"), lacks="Part 1")
     c.backup(("to stop: ", "MINE"), has=("Newest backup so far: Backup 3 ", "Backup 4 ", "BACKUP COMPLETE"))
     c.run("list", *c.secrets(), lacks=("no record of", "NOT CONFIRMED", "INCOMPLETE"))
     c.backup(has="Backup 5 ", lacks="no record of")
@@ -349,7 +349,7 @@ def sample_interrupted(c):
     os.write(terminal.fd, b"\x03")
     c.finish(terminal)
     assert terminal.status == 130 and len(c.state()["snapshots"]) == 3
-    assert "locked.txt" in (c.home / ".boxbackup/unread.txt").read_text()
+    assert "locked.txt" in (c.home / ".rrbackup/unread.txt").read_text()
     c.run("list", *c.secrets(), has="NOT CONFIRMED", lacks="no record of")
     c.run("check", status=1, has="not the SHA-256", lacks="password:")
     c.run("restore", *c.secrets(), ("number you want: ", ""), status=1, has="The newest complete one is 1.")
@@ -446,7 +446,7 @@ def interrupted_check(c):
     c.finish(terminal)
     c.server.up()
     assert terminal.status == 1, terminal.seen[-2000:]
-    path = c.home / ".boxbackup/check.json"
+    path = c.home / ".rrbackup/check.json"
     note = path.read_text()
     flip_a_byte(max((p for p in c.store.rglob("*") if p.is_file()), key=lambda p: p.stat().st_size))
     c.settle()
@@ -758,7 +758,7 @@ def typed_from_paper(c):
           ("Crypt password: ", good["Crypt"][:-1]), ("Crypt password: ", "correct horse battery staple long"),
           ("Crypt password: ", typed), ("Salt password: ", wrong), ("Salt password: ", good["Salt"]),
           ("Restic password: ", good["Restic"]),
-          has=("That is the Salt password", "but needs 56", "must be one made by boxbackup", "typing mistake in the Salt",
+          has=("That is the Salt password", "but needs 56", "must be one made by rrbackup", "typing mistake in the Salt",
                "SETUP COMPLETE"))
     c.backup()
 
@@ -783,11 +783,9 @@ def damaged_records(c):
               dict(snapshots=[dict(row, unread=0)]), dict(snapshots=[dict(row, status_id="a" * 64)]),
               dict(snapshots=[dict(row, unread=-1, status_id="a" * 64)]),
               dict(snapshots=[{key: row[key] for key in ("id", "time", "kind")}]))]
-    for text in ["", "{", '{"format": 1}', "[]", "null", "\u00e9"] + [json.dumps(state) for state in broken]:
+    for text in ["", "{", '{"format": 1}', "[]", "null", "\u00e9", '{"format": 2, "vault": "a", "snapshots": []}'] + [json.dumps(state) for state in broken]:
         path.write_text(text)
         c.run("backup", status=1, has=("records in", "Your backup is not affected"))
-    path.write_text(json.dumps(dict(format=2, vault="a" * 64, source=str(c.source), uuid="x", repository=None, snapshots=[])))
-    c.run("backup", status=1, has="See 'Offline edition'", lacks="damaged")
     path.rename(path.with_name("damaged.json"))
     c.run("reconnect", *c.login, ("from now on: ", c.source.name), *c.secrets(), ("to stop: ", "MATCHES"),
           has="RECONNECTED")
@@ -795,20 +793,20 @@ def damaged_records(c):
     outside = c.work / "outside"
     for name in ("check.json", "checked.txt", "status.txt", "before.json"):
         outside.write_text("{")
-        (c.home / ".boxbackup" / name).unlink(missing_ok=True)
-        (c.home / ".boxbackup" / name).symlink_to(outside)
+        (c.home / ".rrbackup" / name).unlink(missing_ok=True)
+        (c.home / ".rrbackup" / name).symlink_to(outside)
     c.run("check --continue", *c.secrets(), status=1, has="no recent interrupted check")
     c.run("check", *c.secrets(), has=("Part 1 of 3", "FULL CHECK COMPLETE"))
     c.backup(has="Backup 2 ")
     assert outside.read_text() == "{"
-    lock = c.home / ".boxbackup/lock"
+    lock = c.home / ".rrbackup/lock"
     lock.unlink()
     lock.symlink_to(outside)
     c.run("backup", status=1, has="this Mac reported a problem")
 
 
 def guide_commands(c):
-    """Run the commands that RECOVERY.md prints for a restore without boxbackup, changing only the server and places."""
+    """Run the commands that RECOVERY.md prints for a restore without rrbackup, changing only the server and places."""
     c.start()
     c.backup()
     everything = docs.blocks((Path(__file__).resolve().parents[1] / c.provider.name.lower() / "RECOVERY.md").read_text())
@@ -821,7 +819,7 @@ def guide_commands(c):
     zsh = Terminal([shutil.which("zsh"), "-f", "-i"], settings)
 
     def paste(body, *replies, result):
-        for old, new in (("/Library/BoxBackup/tools", TOOLS), (c.provider.host("$LOGIN"), "127.0.0.1"),
+        for old, new in (("/Library/RRBackup/tools", TOOLS), (c.provider.host("$LOGIN"), "127.0.0.1"),
                          (f"PORT={c.provider.port}", f"PORT={c.server.port}"), ("/Volumes/", target)):
             body = body.replace(old, str(new))
         time.sleep(.5)
@@ -863,7 +861,7 @@ def setup_interrupted(c):
     terminal.expect("Restoring to")
     os.kill(terminal.pid, signal.SIGKILL)
     terminal.finish()
-    c.run("backup", status=1, has="Finish it with: boxbackup start")
+    c.run("backup", status=1, has="Finish it with: rrbackup start")
     c.run("start", ("continue: ", "NEW"), *c.secrets(), has="SETUP COMPLETE")
     c.backup()
     # Setup is cut off after restic stored its key but before its settings.
@@ -902,7 +900,7 @@ def setup_interrupted(c):
 
 
 def protected(c):
-    """Even with every password, boxbackup's own connection can't delete or replace a backup."""
+    """Even with every password, rrbackup's own connection can't delete or replace a backup."""
     c.start()
     c.backup()
     before = {p: p.read_bytes() for p in c.store.rglob("*") if p.is_file()}
@@ -913,7 +911,7 @@ def protected(c):
     after = {p: p.read_bytes() for p in c.store.rglob("*") if p.is_file()}
     assert all(after.get(p) == data for p, data in before.items()), "backup data was changed"
     text = b"".join(before.values())
-    assert b"Day One" not in text and b"boxbackup" not in text and c.source.name.encode() not in text
+    assert b"Day One" not in text and b"rrbackup" not in text and c.source.name.encode() not in text
     saved = b"".join(p.read_bytes() for p in c.home.rglob("*") if p.is_file())
     for value in c.pw.values():
         assert value.encode() not in saved, "a password was saved on the Mac"

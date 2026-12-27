@@ -1,4 +1,4 @@
-"""Run boxbackup against the local test server. Everything else is the real program."""
+"""Run rrbackup against the local test server. Everything else is the real program."""
 import json
 import os
 from pathlib import Path
@@ -6,7 +6,7 @@ import zlib
 
 from fixture import MAC, TOOLS, b
 
-config = json.loads(os.environ["BOXBACKUP_TEST"])
+config = json.loads(os.environ["RRBACKUP_TEST"])
 
 
 real_connect = b.connect

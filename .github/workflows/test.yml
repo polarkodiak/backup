@@ -31,13 +31,13 @@ jobs:
           sh install.sh --save-downloads
       - name: Test the installed program, drives and updates
         env:
-          BOXBACKUP: /Library/BoxBackup/boxbackup
+          RRBACKUP: /Library/RRBackup/rrbackup
           GITHUB_ACCESS_TOKEN: ${{ github.token }}
         run: /usr/bin/python3 test/mac.py
       - name: Install again and run every scenario
         if: ${{ !cancelled() }}
         env:
-          BOXBACKUP: /Library/BoxBackup/boxbackup
+          RRBACKUP: /Library/RRBackup/rrbackup
         run: |
           sh install.sh
           /usr/bin/python3 test/scenarios.py

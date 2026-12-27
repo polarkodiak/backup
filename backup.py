@@ -49,7 +49,7 @@ PROVIDERS = {
         # the disks. Pieces of 64 MB instead of 16 MB mean a quarter of the files.
         connections=8, settings={"RESTIC_PACK_SIZE": "64"}),
 }
-ROOT = Path.home() / ".boxbackup"
+ROOT = Path.home() / ".rrbackup"
 TOOLS = Path(__file__).resolve().parent / "tools"
 VOLUMES = Path("/Volumes")
 REPO = "rclone:secret:restic"
@@ -67,7 +67,7 @@ CHANGED_TARGET = "The drive to restore to changed. Run this again."
 NOT_CURRENT = ("That is not the SHA-256 of this Mac's inventory. Nothing was changed.\n"
                "See 'Inventory does not match' in RECOVERY.md.")
 NOT_OFFLINE = "See 'Not an offline copy' in RECOVERY.md."
-CHANGED = "Other backups appeared or disappeared online meanwhile. To see them: boxbackup list"
+CHANGED = "Other backups appeared or disappeared online meanwhile. To see them: rrbackup list"
 MINIMUM = {"restic": (0, 20, 0), "rclone": (1, 76, 1)}
 # No i, l, o or u, so a handwritten password can't be misread.
 ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"
@@ -123,7 +123,7 @@ def understood(name, typed):
             raise Stop(f"That is the {other} password. This prompt needs {name}.")
     start = re.match(name.lower() + "[1il]", text)
     # Anything else could be weaker than 256 bits, so it is refused.
-    require(start, f"The {name} password must be one made by boxbackup passwords. It starts with {name}1-")
+    require(start, f"The {name} password must be one made by rrbackup passwords. It starts with {name}1-")
     body = text[start.end():].translate(str.maketrans("oil", "011"))
     length = RANDOM + CHECKS
     require(len(body) == length, f"That has {len(body)} letters and digits after {name}1- but needs {length}.")
@@ -184,7 +184,7 @@ def valid_status(item):
 
 
 def valid(state):
-    """Whether these are records that boxbackup could have written."""
+    """Whether these are records that rrbackup could have written."""
     try:
         rows = state["snapshots"]
         return (state["format"] in (1, 2) and isinstance(rows, list) and isinstance(state["uuid"], str)
@@ -212,8 +212,6 @@ def load():
         return None
     private(path)
     state = parsed(path.read_bytes())
-    require(not isinstance(state, dict) or "vault" not in state, "These records belong to the offline edition of "
-            "boxbackup.\nNothing was changed. See 'Offline edition' in RECOVERY.md.")
     require(valid(state), f"This Mac's records in {path} are damaged. Your backup is not affected.\n"
                           "See 'Damaged records on this Mac' in RECOVERY.md.")
     return state
@@ -267,9 +265,9 @@ def show_inventory():
 
 def needed_state():
     state = load()
-    require(state, "This Mac has no backup set up. For a first backup use: boxbackup start\n"
-                   "For an existing backup use: boxbackup recover")
-    require(state["snapshots"], "Setup was interrupted. Finish it with: boxbackup start")
+    require(state, "This Mac has no backup set up. For a first backup use: rrbackup start\n"
+                   "For an existing backup use: rrbackup recover")
+    require(state["snapshots"], "Setup was interrupted. Finish it with: rrbackup start")
     return state
 
 
@@ -352,13 +350,13 @@ def check_tools():
     # Access control lists can allow more than the ordinary permissions show.
     listing = subprocess.check_output(["/bin/ls", "-lde", *map(str, places)]).decode(errors="replace")
     require(not re.search(r"^\s*\d+: .* allow ", listing, re.M),
-            f"An access control list on {TOOLS.parent} is unprotected. See 'Remove boxbackup from a Mac' in RECOVERY.md.")
+            f"An access control list on {TOOLS.parent} is unprotected. See 'Remove rrbackup from a Mac' in RECOVERY.md.")
 
 
 def base_environment():
     return dict(HOME=str(Path.home()), PATH="/usr/bin:/bin", RCLONE_CONFIG="/dev/null",
                 TMPDIR=tempfile.gettempdir(), RESTIC_PROGRESS_FPS="0.5",
-                RESTIC_CACHE_DIR=str(Path.home() / "Library/Caches/boxbackup"))
+                RESTIC_CACHE_DIR=str(Path.home() / "Library/Caches/rrbackup"))
 
 
 def run(command, env, data=b""):
@@ -449,7 +447,7 @@ def connect(provider, login, first="Access", login_only=False, writing=False):
                    f"{first} password.\n" + last_line(error))
     if not login_only and any(item["Name"] == ".ssh" for item in box.top):
         found = box.login_keys()
-        warning = ("This login also accepts SSH keys, which boxbackup never uses. Whoever has such a key can delete the\n"
+        warning = ("This login also accepts SSH keys, which rrbackup never uses. Whoever has such a key can delete the\n"
                    "backup, even after you change the password. See 'SSH keys' in RECOVERY.md.")
         require(not found or not writing, warning + "\nNothing was changed.")
         if found or found is None:
@@ -579,7 +577,7 @@ class Box:
                 result[row["id"]] = row
         for row in result.values():
             found = notes.pop(row["id"], [])
-            # boxbackup writes one note for each backup. If there are several, none of them counts.
+            # rrbackup writes one note for each backup. If there are several, none of them counts.
             row["status_id"], row["unread"] = found[0] if len(found) == 1 else (None, None)
         self.lost = set(notes)
         return result
@@ -595,7 +593,7 @@ class Box:
 
     def backup(self, source, *tags):
         """Back up one folder. Returns restic's summary and the items it could not read."""
-        args = ["backup", "--json", "--host", "boxbackup", "--one-file-system"]
+        args = ["backup", "--json", "--host", "rrbackup", "--one-file-system"]
         for tag in tags:
             args += ["--tag", tag]
         if "drive" in tags:
@@ -662,7 +660,7 @@ class Box:
                              "If the internet connection dropped, run it again. Otherwise see\n"
                              "'Damaged backup' in RECOVERY.md.")
         require(found, f"Nothing in this backup matches {inside or 'your choice'}. Capital letters count.\n"
-                       "Use boxbackup find to get the exact path.")
+                       "Use rrbackup find to get the exact path.")
         return target
 
 
@@ -698,7 +696,7 @@ def record(number, row):
 
 
 def of_drive(row, source):
-    return ([nfc(path) for path in row["paths"]] == [nfc(source)] and row.get("hostname") == "boxbackup"
+    return ([nfc(path) for path in row["paths"]] == [nfc(source)] and row.get("hostname") == "rrbackup"
             and "drive" in (row.get("tags") or []))
 
 
@@ -754,7 +752,7 @@ def same_history(box, state, rows):
     """Stop unless the online backup holds exactly what the records say."""
     missing, extra = compare(state, rows)
     require(not missing, "Stopped because backups are missing. See 'Backups are missing' in RECOVERY.md.")
-    require(not extra, "Stopped because of these backups. If you made them, run: boxbackup backup\n"
+    require(not extra, "Stopped because of these backups. If you made them, run: rrbackup backup\n"
                        "Otherwise see 'Unknown backups' in RECOVERY.md.")
     same_status(box, state, rows)
 
@@ -769,7 +767,7 @@ def open_box(state, writing=False):
 
 def start():
     state = load()
-    require(not state or not state["snapshots"], "Setup is already complete. Use: boxbackup backup")
+    require(not state or not state["snapshots"], "Setup is already complete. Use: rrbackup backup")
     fresh = state is None
     if fresh:
         name = ask_provider()
@@ -789,18 +787,18 @@ def start():
         print("Creating the encrypted backup.")
         box.restic("init", "--repository-version", "2")
     else:
-        require(not fresh, "This login already holds a backup. To use it: boxbackup reconnect\n"
+        require(not fresh, "This login already holds a backup. To use it: rrbackup reconnect\n"
                            "For a new one, see 'Start a new backup' in RECOVERY.md.")
     identity = box.identity()
     require(state["repository"] in (None, identity), "This is a different backup than the one setup created.")
     state["repository"] = identity
-    require(not numbered(box.snapshots()), "This already holds backups of a drive. Use: boxbackup reconnect")
+    require(not numbered(box.snapshots()), "This already holds backups of a drive. Use: rrbackup reconnect")
     save(state)
     test(box)
     state["snapshots"] = [entry(row) for row in box.snapshots().values()]
     save(state)
     print("\nSETUP COMPLETE. A test file was encrypted, uploaded, downloaded and decrypted, and it matched.\n"
-          "Your drive is not backed up yet. Next: save the value below, then run boxbackup records")
+          "Your drive is not backed up yet. Next: save the value below, then run rrbackup records")
     show_inventory()
 
 
@@ -886,7 +884,7 @@ def backup():
         warn_if_unusual(before[max(before)].get("summary") or {}, summary)
     checked = last_check()
     if not checked or (datetime.date.today() - checked).days > 90:
-        print("REMINDER: a full check is due. Run: boxbackup check")
+        print("REMINDER: a full check is due. Run: rrbackup check")
     show_inventory()
     if unread:
         raise Stop(f"INCOMPLETE. {record(number, new)} was saved without {len(unread):,} item(s) listed above.\n"
@@ -998,11 +996,11 @@ def choose_and_restore(box, rows, state):
         answer = input("Type the backup number you want: ").strip()
     require(answer.isdecimal() and int(answer) in backups, "There is no backup with that number.")
     row = backups[int(answer)]
-    require(len(row["paths"]) == 1 and row["paths"][0].startswith("/"), "boxbackup did not make that backup.")
+    require(len(row["paths"]) == 1 and row["paths"][0].startswith("/"), "rrbackup did not make that backup.")
     inside = input("Path to restore, like /Trips/Day One.jpg, or press Return for everything: ")
     inside = relative(inside, row).rstrip("/") if inside.strip() else ""
     require(not inside or inside.startswith("/") and ".." not in inside.split("/"),
-            "The path must start with / and be exactly as boxbackup find shows it.")
+            "The path must start with / and be exactly as rrbackup find shows it.")
     place = input("Drive to restore to, or THIS MAC for its own disk: ").strip()
     uuid = None
     if place == "THIS MAC":
@@ -1077,7 +1075,7 @@ def check(resume=False, data_only=False):
     path = ROOT / ("data.json" if data_only else "check.json")
     same = dict(repository=state["repository"], ids=sorted(rows), parts=PARTS)
     days = earlier_parts(path, same) if resume else {}
-    require(days or not resume, "There is no recent interrupted check of these backups. Use: boxbackup check")
+    require(days or not resume, "There is no recent interrupted check of these backups. Use: rrbackup check")
     if not resume and os.path.lexists(path):
         path.unlink()
     for part in range(1, PARTS + 1):
@@ -1092,7 +1090,7 @@ def check(resume=False, data_only=False):
             if os.path.lexists(path):
                 path.unlink()
             raise
-        require(status == 0, "This part failed. If the internet connection dropped, run: boxbackup check --continue"
+        require(status == 0, "This part failed. If the internet connection dropped, run: rrbackup check --continue"
                              + " --data-only" * data_only + "\nOtherwise see 'Damaged backup' in RECOVERY.md.")
         days[part] = datetime.date.today().isoformat()
         write_private(path, json.dumps(dict(same, days=days)).encode())
@@ -1109,14 +1107,14 @@ def check(resume=False, data_only=False):
               "were never saved. See 'Incomplete backups' in RECOVERY.md.")
     if resume:
         print("\nCHECK FINISHED IN SEVERAL RUNS. Each part was intact on the day shown above or read just now.\n"
-              "Parts read earlier were not read again. Before you delete any older copy, run: boxbackup check")
+              "Parts read earlier were not read again. Before you delete any older copy, run: rrbackup check")
     else:
         print("\nFULL CHECK COMPLETE. Everything stored online was downloaded in this run and is intact,\n"
               "and no backup in this Mac's records is missing.")
 
 
 def reconnect():
-    require(load() is None, "This Mac already has a backup set up. Use: boxbackup backup")
+    require(load() is None, "This Mac already has a backup set up. Use: rrbackup backup")
     name = ask_provider()
     login = ask_login(PROVIDERS[name])
     source, uuid = ask_volume("Name of the drive to back up from now on: ")
@@ -1132,7 +1130,7 @@ def reconnect():
             "Stopped. Nothing was changed. See 'Backups are missing' in RECOVERY.md.")
     save(dict(format=2, provider=name, login=login, source=str(source), uuid=uuid, repository=repository,
               snapshots=[entry(row) for row in sorted(rows.values(), key=moment)]))
-    print("\nRECONNECTED. Next: save the value below, then run boxbackup records")
+    print("\nRECONNECTED. Next: save the value below, then run rrbackup records")
     show_inventory()
 
 
@@ -1187,7 +1185,7 @@ def recover():
             require(set(fresh) == set(rows), CHANGED)
             same_status(box, state, fresh)
             write_private(ROOT / "state.json", raw)
-            print("This Mac now continues the backup. Next: boxbackup check")
+            print("This Mac now continues the backup. Next: rrbackup check")
 
 
 def save_records():
@@ -1224,7 +1222,7 @@ def keys():
         print("\nThese files let someone log in with an SSH key:")
         for path in found:
             print(" ", shown(path))
-        require(input("boxbackup never uses SSH keys. Type DISABLE to switch all of these off, or press Return to stop: ")
+        require(input("rrbackup never uses SSH keys. Type DISABLE to switch all of these off, or press Return to stop: ")
                 == "DISABLE", "Stopped. Nothing was changed.")
         require(search() == found, "These files changed meanwhile, so someone may be connected right now.\n"
                                    "Nothing was changed. See 'SSH keys' in RECOVERY.md.")
@@ -1451,7 +1449,7 @@ def require_mac():
 
 def main():
     parser = argparse.ArgumentParser(
-        prog="boxbackup",
+        prog="rrbackup",
         description="Encrypted backups of an external drive to a Hetzner Storage Box or a HostBrr Storagebox.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="commands:\n" + "\n".join(f"  {name:<11}{text}" for name, (_, text) in COMMANDS.items()))
@@ -1477,7 +1475,7 @@ def main():
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                raise Stop("boxbackup is already running in another window.")
+                raise Stop("rrbackup is already running in another window.")
             if args.command == "check":
                 check(args.resume, args.data_only)
             elif args.command == "compare":

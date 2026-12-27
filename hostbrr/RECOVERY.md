@@ -10,7 +10,7 @@ Print this page and keep it with Sheet 2. It refers to the sheets, passwords and
 | The online backup was deleted or damaged | [If the online backup is gone](#if-the-online-backup-is-gone) |
 | You saved an inventory and want proof that no backup is missing | [Verified recovery](#verified-recovery) |
 | The Mac or a sheet was stolen, or someone may know a password | [Lock someone out](#lock-someone-out) |
-| boxbackup shows a message | [When something goes wrong](#when-something-goes-wrong) |
+| rrbackup shows a message | [When something goes wrong](#when-something-goes-wrong) |
 
 **In every case: erase nothing and delete nothing until your files are back and you have opened them.** That includes damaged drives, old copies and snapshots.
 
@@ -21,28 +21,28 @@ A restore always goes into a new folder. It never changes existing files or the 
 1. If you don't know where the file was, look for it. `*` stands for any text, so `*.jpg` finds every JPEG file. The answer shows the path and which backups contain it.
 
    ```sh
-   boxbackup find
+   rrbackup find
    ```
 
 2. Connect an encrypted drive other than the one you back up. Then run:
 
    ```sh
-   boxbackup restore
+   rrbackup restore
    ```
 
 3. Answer its questions:
    - **Where is the backup stored** and **username:** it asks this only on a Mac without records of the backup. Both are on Sheet 2.
    - **Backup number:** one from before the problem. Press Return for the newest. If the newest one isn't marked `complete`, see [Incomplete backups](#incomplete-backups).
-   - **Path:** exactly as `boxbackup find` shows it, for example `/Trips/Day One.jpg`. For a whole folder, `/Trips`. Press Return for everything.
+   - **Path:** exactly as `rrbackup find` shows it, for example `/Trips/Day One.jpg`. For a whole folder, `/Trips`. Press Return for everything.
    - **Drive to restore to:** its name as in Finder, or `THIS MAC` for the Mac's own disk.
 4. Wait for `RESTORE COMPLETE`. The last line shows the folder with your files. Open them before you delete anything else.
 
 ## Replace the drive
 
 1. Take a new, empty drive, not `Second Copy`. Encrypt it as in [Erase a drive and encrypt it](README.md#erase-a-drive-and-encrypt-it), with the **Drive** password. Give it **exactly the same name** as the old one. Never connect both at the same time.
-2. Run `boxbackup restore`. Press Return for the newest backup and Return for everything. Type the new drive's name.
+2. Run `rrbackup restore`. Press Return for the newest backup and Return for everything. Type the new drive's name.
 3. After `RESTORE COMPLETE`, open the drive in Finder. Press **Shift-Command-period** to show hidden files. Open the `Restored-…` folder, press **Command-A**, then **Command-C**. Go back to the top level of the drive and press **Option-Command-V** to move everything there. Delete the empty `Restored-…` folder.
-4. Run `boxbackup backup`. It notices that this is a different drive. Type `REPLACED`.
+4. Run `rrbackup backup`. It notices that this is a different drive. Type `REPLACED`.
 
 If the old drive was stolen, someone who also finds the Drive password can read it. The online backup stays safe.
 
@@ -51,14 +51,14 @@ If the old drive was stolen, someone who also finds the Drive password can read 
 You need Sheet 1 and Sheet 2. Nothing from the old Mac is needed, but a saved inventory also proves that no backup is missing.
 
 1. If the old Mac was stolen, do the first part of [Lock someone out](#lock-someone-out) now, from your phone.
-2. Do [step 1](README.md#step-1-secure-the-mac) and [step 2](README.md#step-2-install-boxbackup) of the guide. Don't make new passwords yet and **don't run `boxbackup start`**. If you can't reach GitHub, use the copy of the `backup-main` folder on `Second Copy`.
+2. Do [step 1](README.md#step-1-secure-the-mac) and [step 2](README.md#step-2-install-rrbackup) of the guide. Don't make new passwords yet and **don't run `rrbackup start`**. If you can't reach GitHub, use the copy of the `backup-main` folder on `Second Copy`.
 3. If the old Mac was stolen, do the rest of [Lock someone out](#lock-someone-out).
 4. Choose one:
    - **With a saved inventory (best):** follow [Verified recovery](#verified-recovery). It restores your files, and `ADOPT` at the end continues the backup on this Mac.
    - **Without one:** follow [Restore files](#restore-files) to get your files. To continue the backup, connect the drive you back up and run the command below. Compare the last backup it lists with your paper record. Type `MATCHES` only if number, date and ID are the same. If your record is newer or its number is higher, go to [Backups are missing](#backups-are-missing).
 
    ```sh
-   boxbackup reconnect
+   rrbackup reconnect
    ```
 
 ## Verified recovery
@@ -69,16 +69,16 @@ This restores files and proves that the list of online backups is exactly the on
 2. In Finder, select the newest inventory file on `Records` and press **Option-Command-C**. Then run:
 
    ```sh
-   boxbackup recover
+   rrbackup recover
    ```
 
 3. At `Path of your saved inventory file`, press **Command-V** and Return. Then enter the saved value.
-4. Type the passwords. boxbackup compares the list of backups. After `Every backup in the inventory is there, and no others`, the rest is the same as in [Restore files](#restore-files).
+4. Type the passwords. rrbackup compares the list of backups. After `Every backup in the inventory is there, and no others`, the rest is the same as in [Restore files](#restore-files).
 5. If this Mac has no records yet, open the restored files, then answer the last question. Type `ADOPT` to continue the backup on this Mac, or press Return to change nothing.
 
 If it says `This inventory does not match the online backup`, look at the list above that message:
 
-- **Backups with no record:** a newer backup was made after you saved this file. If all of them are in your paper record, use `boxbackup restore` for files and `boxbackup reconnect` to continue. If not, see [Unknown backups](#unknown-backups).
+- **Backups with no record:** a newer backup was made after you saved this file. If all of them are in your paper record, use `rrbackup restore` for files and `rrbackup reconnect` to continue. If not, see [Unknown backups](#unknown-backups).
 - **Backups that are gone:** go to [Backups are missing](#backups-are-missing).
 
 ## If the online backup is gone
@@ -86,12 +86,12 @@ If it says `This inventory does not match the online backup`, look at the list a
 HostBrr keeps no snapshots and can't bring deleted files back. Your drive and `Second Copy` now hold your files. **Don't connect `Second Copy` to a Mac you don't trust**, because nothing else may be left.
 
 1. If someone may have deleted the backup, first do [Lock someone out](#lock-someone-out).
-2. Run `boxbackup list` once more. If it shows any backups, some of your data is still there. Get what you need with [Restore files](#restore-files) before you do anything else.
+2. Run `rrbackup list` once more. If it shows any backups, some of your data is still there. Get what you need with [Restore files](#restore-files) before you do anything else.
 3. If your drive is fine, go on with point 5. If it is damaged or lost, take a new, empty drive, not `Second Copy`. [Erase and encrypt it](README.md#erase-a-drive-and-encrypt-it) with the **Drive** password, and give it exactly the same name as the old one. Connect it and `Second Copy`. In Finder, open the newest `Restored-…` folder on `Second Copy` and show hidden files with **Shift-Command-period**. Press **Command-A**, then **Command-C**. Open the new drive and press **Command-V**. Copy, never move.
 4. Compare the two with the command below. For the originals, type `Second Copy/` and the folder's name. For the copy, type the new drive's name. Wait for `SAME`. Then unplug `Second Copy`.
 
    ```sh
-   boxbackup compare
+   rrbackup compare
    ```
 
 5. [Start a new backup](#start-a-new-backup).
@@ -108,24 +108,24 @@ From a device you trust, such as your phone:
 4. In the client area, change the password and check that two-factor authentication is on and still yours. Do the same for the email account you use with HostBrr.
 5. Open a ticket there. Say that someone may have had access to your Storagebox, and ask HostBrr to end all open connections and running programs of your account.
 
-On a Mac you trust, with [boxbackup installed](README.md#step-2-install-boxbackup):
+On a Mac you trust, with [rrbackup installed](README.md#step-2-install-rrbackup):
 
-6. Run `boxbackup passwords` and type `HostBrr`. Copy only the new **Access** password onto both copies of Sheet 2 and cross out the old one. Ignore the other five. **Your old Crypt, Salt, Restic, Drive and Copy passwords stay valid, and you still need them.**
+6. Run `rrbackup passwords` and type `HostBrr`. Copy only the new **Access** password onto both copies of Sheet 2 and cross out the old one. Ignore the other five. **Your old Crypt, Salt, Restic, Drive and Copy passwords stay valid, and you still need them.**
 7. In DirectAdmin, change the password from point 1 to the new **Access**, exactly as written.
 8. Find SSH keys, which work without any password. Type `HostBrr`, the username and the new **Access**. If it lists any, type `DISABLE`. Wait for `NO SSH KEYS`.
 
    ```sh
-   boxbackup keys
+   rrbackup keys
    ```
 
-9. Run `boxbackup list` and compare the last line with your paper record. If backups are gone, go to [If the online backup is gone](#if-the-online-backup-is-gone).
+9. Run `rrbackup list` and compare the last line with your paper record. If backups are gone, go to [If the online backup is gone](#if-the-online-backup-is-gone).
 
 If something changes again after this, someone may still be connected. Ask HostBrr support to suspend the Storagebox, and [start a new backup](#start-a-new-backup).
 
 If **Sheet 1** or one of the passwords on it may be known, do all of the above. Then also:
 
 - **Crypt, Salt or Restic:** these can't be replaced in an existing backup, because anyone who already copied the data could still open that copy. [Start a new backup](#start-a-new-backup).
-- **Drive or Copy:** make a new one with `boxbackup passwords`. In Disk Utility, click the drive's name and choose **File > Change Password**. Correct both copies of Sheet 1. Do this for every drive that has this password: Drive also opens `Records`, and Copy opens every offline copy.
+- **Drive or Copy:** make a new one with `rrbackup passwords`. In Disk Utility, click the drive's name and choose **File > Change Password**. Correct both copies of Sheet 1. Do this for every drive that has this password: Drive also opens `Records`, and Copy opens every offline copy.
 - **The FileVault recovery key:** turn FileVault off and on again to get a new one.
 
 ## Start a new backup
@@ -138,18 +138,18 @@ Use this after an attack, after damage, or when Crypt, Salt or Restic is no long
 2. Set this Mac's records of the old backup aside. The new name includes the date and time.
 
    ```sh
-   mv ~/.boxbackup ~/boxbackup-old-$(date +%Y-%m-%d-%H%M%S)
+   mv ~/.rrbackup ~/rrbackup-old-$(date +%Y-%m-%d-%H%M%S)
    ```
 
-3. Take four new sheets. Run `boxbackup passwords` and copy the new **Access**, **Crypt**, **Salt** and **Restic** onto them, as in [step 3](README.md#step-3-make-the-passwords) of the guide. From the old Sheet 1, copy **Drive**, **Copy** and the FileVault recovery key, because your drives keep them. Mark the old sheets `OLD` with the old username, and keep them.
+3. Take four new sheets. Run `rrbackup passwords` and copy the new **Access**, **Crypt**, **Salt** and **Restic** onto them, as in [step 3](README.md#step-3-make-the-passwords) of the guide. From the old Sheet 1, copy **Drive**, **Copy** and the FileVault recovery key, because your drives keep them. Mark the old sheets `OLD` with the old username, and keep them.
 4. **Skip step 4 of the guide.** Your drives are already encrypted.
 5. Do [step 5](README.md#step-5-set-up-the-online-storage) for a **second, new Storagebox**. You already have the client area account. Then do [step 6](README.md#step-6-connect-and-test) and [step 7](README.md#step-7-make-the-first-backup).
 6. Do [step 8](README.md#step-8-prove-that-you-can-restore) from its second point. If `Second Copy` has no room for another full copy, use an additional empty drive. Never delete the old copy to make room.
-7. Keep the old Storagebox and the old sheets for as long as you may need older versions of your files. The new backup starts with today's files only. To get files from the old one, run `boxbackup recover` with the last inventory you saved for it and the old sheets. If its backups no longer match that inventory, use [Restore without boxbackup](#restore-without-boxbackup).
+7. Keep the old Storagebox and the old sheets for as long as you may need older versions of your files. The new backup starts with today's files only. To get files from the old one, run `rrbackup recover` with the last inventory you saved for it and the old sheets. If its backups no longer match that inventory, use [Restore without rrbackup](#restore-without-rrbackup).
 
 ## The online storage is getting full
 
-Above 75%, open the Storagebox in the [client area](https://my.hostbrr.com/client/login) and upgrade it to a larger size. You pay the difference for the rest of the month. Your data, username and password stay the same. boxbackup never deletes old backups to make space, because a program that can delete backups can also be misused to delete them.
+Above 75%, open the Storagebox in the [client area](https://my.hostbrr.com/client/login) and upgrade it to a larger size. You pay the difference for the rest of the month. Your data, username and password stay the same. rrbackup never deletes old backups to make space, because a program that can delete backups can also be misused to delete them.
 
 ## When something goes wrong
 
@@ -157,9 +157,9 @@ First run the same command again, unless the message says `DANGER` or that backu
 
 | Message | What to do |
 | --- | --- |
-| `command not found: boxbackup` | Close Terminal and open a new window. If that doesn't help, repeat [step 2](README.md#step-2-install-boxbackup). |
+| `command not found: rrbackup` | Close Terminal and open a new window. If that doesn't help, repeat [step 2](README.md#step-2-install-rrbackup). |
 | `invalid active developer path` | A macOS update removed Apple's command line tools. Run `xcode-select --install`. |
-| `is missing or unprotected` or `is too old` | Repeat [step 2](README.md#step-2-install-boxbackup), then [update the tools](README.md#update-the-tools). |
+| `is missing or unprotected` or `is too old` | Repeat [step 2](README.md#step-2-install-rrbackup), then [update the tools](README.md#update-the-tools). |
 | `The server did not answer` | See [No answer](#no-answer). |
 | `DANGER: this server is not…` | See [Server identity](#server-identity). |
 | `The server refused the login` | See [Login refused](#login-refused). |
@@ -173,33 +173,32 @@ First run the same command again, unless the message says `DANGER` or that backu
 | `Operation not permitted` | In **System Settings > Privacy & Security > Files & Folders**, turn on **Removable Volumes** for Terminal. If that is already on, add Terminal under **Privacy & Security > Full Disk Access**. That lets Terminal read everything on the Mac, so turn it off again afterwards. Open a new Terminal window. |
 | `disk quota exceeded` | See [The online storage is getting full](#the-online-storage-is-getting-full). |
 | `API rate limit exceeded` | GitHub limits how often one internet connection can ask for updates. Wait an hour, then run the update again. |
-| `Setup was interrupted` | Run `boxbackup start` again. |
-| `What setup created online is gone` | If you didn't delete it yourself, first [lock someone out](#lock-someone-out). Then set this Mac's records aside with the command in [Start a new backup](#start-a-new-backup) and run `boxbackup start` again. Nothing of yours was in it yet. |
-| `An access control list on … is unprotected` | Someone changed who may write to boxbackup's folder. Remove the program as in [Remove boxbackup from a Mac](#remove-boxbackup-from-a-mac), but keep the records. Then repeat [step 2](README.md#step-2-install-boxbackup). |
+| `Setup was interrupted` | Run `rrbackup start` again. |
+| `What setup created online is gone` | If you didn't delete it yourself, first [lock someone out](#lock-someone-out). Then set this Mac's records aside with the command in [Start a new backup](#start-a-new-backup) and run `rrbackup start` again. Nothing of yours was in it yet. |
+| `An access control list on … is unprotected` | Someone changed who may write to rrbackup's folder. Remove the program as in [Remove rrbackup from a Mac](#remove-rrbackup-from-a-mac), but keep the records. Then repeat [step 2](README.md#step-2-install-rrbackup). |
 | `That is not the SHA-256 of this Mac's inventory` or `of this file` | See [Inventory does not match](#inventory-does-not-match). |
 | `This inventory does not match the online backup` | See [Verified recovery](#verified-recovery). |
-| `Other backups appeared or disappeared` | Another Mac may have made a backup at the same time. Your own is stored and recorded. Run `boxbackup list`. If it shows a warning, see [Backups are missing](#backups-are-missing). |
+| `Other backups appeared or disappeared` | Another Mac may have made a backup at the same time. Your own is stored and recorded. Run `rrbackup list`. If it shows a warning, see [Backups are missing](#backups-are-missing). |
 | `is complete was changed or deleted` or `although the notes about them are still there` | See [Backups are missing](#backups-are-missing). |
 | `Stopped because of these backups` or `Some of these are not backups of your drive` | See [Unknown backups](#unknown-backups). |
 | `These backups were made from` | The drive needs the same name as before. In Finder, rename it, eject it and connect it again. |
 | `the newest backup is not known to be complete`, `NOT CONFIRMED` or `FILES MAY BE MISSING` | See [Incomplete backups](#incomplete-backups). |
-| `Could not confirm the backup` | The files are stored, but the note that the backup is complete is not. Run `boxbackup backup` again. |
-| `There is no recent interrupted check` | Run `boxbackup check` without `--continue`. |
+| `Could not confirm the backup` | The files are stored, but the note that the backup is complete is not. Run `rrbackup backup` again. |
+| `There is no recent interrupted check` | Run `rrbackup check` without `--continue`. |
 | `This backup is from a case-sensitive drive` | [Erase an empty drive](README.md#erase-a-drive-and-encrypt-it) as **APFS (Case-sensitive, Encrypted)** and restore to it. |
 | `DIFFERENT` | See [The copy is different](#the-copy-is-different). |
 | `Both are on the same physical drive`, `One of these is a disk image` or `macOS doesn't say which device holds this drive` | See [Not an offline copy](#not-an-offline-copy). |
-| `The drive changed` or `The drive to restore to changed` | The drive was unplugged or replaced while boxbackup was working. Connect the right one and run the command again. |
+| `The drive changed` or `The drive to restore to changed` | The drive was unplugged or replaced while rrbackup was working. Connect the right one and run the command again. |
 | `This backup holds no files` | Open the drive in Finder. If your files are gone, don't erase anything. [Restore files](#restore-files) from an earlier backup number. |
 | `Your home folder is not on this Mac` | Restore to an encrypted external drive instead of `THIS MAC`. |
 | `this Mac reported a problem` | Read the text after `Details`. For `No space left on device`, make space on the Mac's own disk. For `Operation not permitted`, see that row above. |
 | `could not clear the clipboard` | If you pasted a password, copy any other text now, so that no other app can read the password. |
-| `These records belong to the offline edition` | See [Offline edition](#offline-edition). |
 | `something unexpected happened` | Update as in [Update the tools](README.md#update-the-tools) and run the command again. Nothing already stored was lost. |
 | `already running in another window` | Wait for the other window to finish. |
 
 ### No answer
 
-boxbackup got no answer from the server. No password was sent.
+rrbackup got no answer from the server. No password was sent.
 
 1. Check the internet connection.
 2. Look for a known problem on [HostBrr's status page](https://status.hostbrr.com/).
@@ -213,34 +212,34 @@ The server is the right one, but it didn't accept the username and password. **D
 1. Check the username. It is the one on the Storagebox's page in the client area, not the one for the client area itself.
 2. Compare **Access** with both copies of Sheet 2.
 3. Log in to DirectAdmin with the same username and password. If that is refused too, set a new password from the Storagebox's page in the client area. Then change that one in DirectAdmin to **Access**, exactly as written.
-4. If DirectAdmin accepts them and boxbackup doesn't, open a ticket and ask HostBrr whether SFTP on port 53211 is on for your account.
+4. If DirectAdmin accepts them and rrbackup doesn't, open a ticket and ask HostBrr whether SFTP on port 53211 is on for your account.
 
 ### Other files are in the way
 
-The folder `mac-drive` in the Storagebox must hold nothing but the backup, so that no file is ever overwritten. In DirectAdmin, open **File Manager** and look at what is in `mac-drive`. Rename that folder, for example to `mac-drive-old`. Delete nothing. Then run `boxbackup start` again. A backup that is already set up never shows this message.
+The folder `mac-drive` in the Storagebox must hold nothing but the backup, so that no file is ever overwritten. In DirectAdmin, open **File Manager** and look at what is in `mac-drive`. Rename that folder, for example to `mac-drive-old`. Delete nothing. Then run `rrbackup start` again. A backup that is already set up never shows this message.
 
 ### Server identity
 
 The server did not prove that it is HostBrr's `ftpus1.hostypanel.com`. No password was sent. Someone may be intercepting your connection.
 
 1. Try another network, for example your phone's hotspot. If it works there, don't use the first network for backups.
-2. If it fails everywhere, open a ticket in the [client area](https://my.hostbrr.com/client/login). Ask for the SHA256 fingerprint of the ED25519 SSH host key of `ftpus1.hostypanel.com` on port 53211. HostBrr doesn't publish it on a web page. boxbackup expects `SHA256:Z3yqLMaoyaRNdqrIthCF+Uf65JTsbDENBrFOjZdF7yA`.
+2. If it fails everywhere, open a ticket in the [client area](https://my.hostbrr.com/client/login). Ask for the SHA256 fingerprint of the ED25519 SSH host key of `ftpus1.hostypanel.com` on port 53211. HostBrr doesn't publish it on a web page. rrbackup expects `SHA256:Z3yqLMaoyaRNdqrIthCF+Uf65JTsbDENBrFOjZdF7yA`.
 3. If HostBrr names that same value, don't continue. Tell them what you see.
-4. If HostBrr names a new value and confirms that it was changed on purpose, boxbackup needs an update. Until then, you can [restore without boxbackup](#restore-without-boxbackup) and compare with the new value.
+4. If HostBrr names a new value and confirms that it was changed on purpose, rrbackup needs an update. Until then, you can [restore without rrbackup](#restore-without-rrbackup) and compare with the new value.
 
 ### Backups are missing
 
-Backups that existed are gone, or your paper record is newer than the newest online backup. boxbackup never deletes backups, so someone or something else did.
+Backups that existed are gone, or your paper record is newer than the newest online backup. rrbackup never deletes backups, so someone or something else did.
 
-The same applies if only a note is gone or changed. With every backup, boxbackup stores a note that says whether it is complete, and it never changes that note.
+The same applies if only a note is gone or changed. With every backup, rrbackup stores a note that says whether it is complete, and it never changes that note.
 
 1. **Leave your drive and `Second Copy` unplugged** until you know that this Mac is safe.
 2. [Lock someone out](#lock-someone-out).
 3. If you suspect malware on the Mac, erase the Mac and [set it up as a new one](#use-a-new-mac). Erase no other drive.
-4. On a Mac you trust, `boxbackup list` shows which backups are left. You can still restore from them. To see whether everything that is left can be read, use the command below. It proves nothing about what is gone, and it works only on a Mac with records of this backup.
+4. On a Mac you trust, `rrbackup list` shows which backups are left. You can still restore from them. To see whether everything that is left can be read, use the command below. It proves nothing about what is gone, and it works only on a Mac with records of this backup.
 
    ```sh
-   boxbackup check --data-only
+   rrbackup check --data-only
    ```
 
 5. Go to [If the online backup is gone](#if-the-online-backup-is-gone).
@@ -249,31 +248,31 @@ The same applies if only a note is gone or changed. With every backup, boxbackup
 
 The online backup holds one that this Mac has no record of. Look at the date and time.
 
-- **You made it**, on another Mac or in a backup that was interrupted near the end: run `boxbackup backup` again and type `MINE`. If it is your last backup and it is in your paper record, you only forgot to save its inventory value. Type `MINE` too.
+- **You made it**, on another Mac or in a backup that was interrupted near the end: run `rrbackup backup` again and type `MINE`. If it is your last backup and it is in your paper record, you only forgot to save its inventory value. Type `MINE` too.
 - **You didn't:** someone else has the Access, Crypt, Salt and Restic passwords, or put back an old one. Your own older backups are still there. Follow the steps in [Backups are missing](#backups-are-missing), then [start a new backup](#start-a-new-backup).
 
-If the message is `Some of these are not backups of your drive`, boxbackup didn't make them from this drive. Treat them as made by someone else.
+If the message is `Some of these are not backups of your drive`, rrbackup didn't make them from this drive. Treat them as made by someone else.
 
 ### SSH keys
 
-An SSH key lets someone log in to the online storage without a password, and a new password doesn't change that. This guide never uses one. While one is there, boxbackup doesn't set up or make a backup. Restoring still works.
+An SSH key lets someone log in to the online storage without a password, and a new password doesn't change that. This guide never uses one. While one is there, rrbackup doesn't set up or make a backup. Restoring still works.
 
-- **You added it yourself**, for something else: move that use to a different account, then run `boxbackup keys` and type `DISABLE`.
-- **It is there at the first setup**, in storage you have only just ordered: run `boxbackup keys` and type `DISABLE`. Then run `boxbackup start` again.
+- **You added it yourself**, for something else: move that use to a different account, then run `rrbackup keys` and type `DISABLE`.
+- **It is there at the first setup**, in storage you have only just ordered: run `rrbackup keys` and type `DISABLE`. Then run `rrbackup start` again.
 - **None of these:** someone has had your password. [Lock someone out](#lock-someone-out).
 
-`boxbackup keys` looks in the folder `.ssh` of your Storagebox, where the server looks for them. It looks for files whose names start with `authorized_keys` and leaves all others alone. The keys are renamed, not deleted. Someone who is already connected stays connected, which is why [Lock someone out](#lock-someone-out) has more steps than this.
+`rrbackup keys` looks in the folder `.ssh` of your Storagebox, where the server looks for them. It looks for files whose names start with `authorized_keys` and leaves all others alone. The keys are renamed, not deleted. Someone who is already connected stays connected, which is why [Lock someone out](#lock-someone-out) has more steps than this.
 
 ### Inventory does not match
 
 The value you entered doesn't belong to the records it was compared with. Nothing was changed.
 
-1. Compare it with the last value you saved. Setup and every backup make a new one. For `boxbackup recover`, use the value whose first eight characters are in the file's name.
-2. If you didn't save the value of the last backup, or if that backup was interrupted, run `boxbackup backup` and enter the value before it. Only this command accepts it. It lists the last backup and asks whether it is yours. Type `MINE` only if it is in your paper record, or if that backup was interrupted. Then save the new value and use it from now on.
+1. Compare it with the last value you saved. Setup and every backup make a new one. For `rrbackup recover`, use the value whose first eight characters are in the file's name.
+2. If you didn't save the value of the last backup, or if that backup was interrupted, run `rrbackup backup` and enter the value before it. Only this command accepts it. It lists the last backup and asks whether it is yours. Type `MINE` only if it is in your paper record, or if that backup was interrupted. Then save the new value and use it from now on.
 3. If neither works, something else may have changed the records on this Mac. The backup itself is not affected. Set the records aside:
 
    ```sh
-   mv ~/.boxbackup ~/boxbackup-old-$(date +%Y-%m-%d-%H%M%S)
+   mv ~/.rrbackup ~/rrbackup-old-$(date +%Y-%m-%d-%H%M%S)
    ```
 
    Then follow [Verified recovery](#verified-recovery) with your newest saved inventory, and type `ADOPT`. Restoring one small folder is enough.
@@ -281,28 +280,28 @@ The value you entered doesn't belong to the records it was compared with. Nothin
 
 ### Incomplete backups
 
-`boxbackup list` marks every backup:
+`rrbackup list` marks every backup:
 
 - **`complete`:** every file could be read, the backup was stored, and a check with a sample of the data passed.
 - **`INCOMPLETE, 3 unread`:** 3 files or folders could not be read. Everything else was saved.
 - **`NOT CONFIRMED`:** nobody knows. Usually the connection dropped near the end. Its data may be fine, but don't rely on it.
 
-To restore, choose the newest `complete` backup from before the problem. If you need something newer, restore the other one as well, by typing its number. boxbackup then says `RESTORED, BUT FILES MAY BE MISSING`. Look for the missing files in an older backup with `boxbackup find`.
+To restore, choose the newest `complete` backup from before the problem. If you need something newer, restore the other one as well, by typing its number. rrbackup then says `RESTORED, BUT FILES MAY BE MISSING`. Look for the missing files in an older backup with `rrbackup find`.
 
-To get a complete backup, see [Files could not be read](#files-could-not-be-read) and run `boxbackup backup` again.
+To get a complete backup, see [Files could not be read](#files-could-not-be-read) and run `rrbackup backup` again.
 
 ### Files could not be read
 
-The backup was saved, but without the files listed. The full list is in `~/.boxbackup/unread.txt`.
+The backup was saved, but without the files listed. The full list is in `~/.rrbackup/unread.txt`.
 
 1. Quit apps that use the drive. Try to open one of the listed files in Finder.
 2. If the message was `Operation not permitted` or `permission denied`, check the **Operation not permitted** row [above](#when-something-goes-wrong).
-3. If the message was `input/output error`, the drive may be failing. Stop using it. [Replace the drive](#replace-the-drive), and get the listed files from an older backup with `boxbackup find`.
-4. Run `boxbackup backup` again until it says `BACKUP COMPLETE`.
+3. If the message was `input/output error`, the drive may be failing. Stop using it. [Replace the drive](#replace-the-drive), and get the listed files from an older backup with `rrbackup find`.
+4. Run `rrbackup backup` again until it says `BACKUP COMPLETE`.
 
 ### The copy is different
 
-`boxbackup compare` found differences. Nothing was changed. Each line shows what differs and where.
+`rrbackup compare` found differences. Nothing was changed. Each line shows what differs and where.
 
 | It says | Meaning |
 | --- | --- |
@@ -313,13 +312,13 @@ The backup was saved, but without the files listed. The full list is in `~/.boxb
 | `a link to a different place` or `a different kind of item` | Look at both in Finder. |
 | `can't be read` | See [Files could not be read](#files-could-not-be-read). |
 
-If you can't explain every line, don't rely on this copy and don't delete an older one. Quit apps that use the drive, run `boxbackup backup`, restore again and compare again. For a drive you copied in Finder, copy the missing items again and compare again.
+If you can't explain every line, don't rely on this copy and don't delete an older one. Quit apps that use the drive, run `rrbackup backup`, restore again and compare again. For a drive you copied in Finder, copy the missing items again and compare again.
 
 It ignores `.DS_Store` files, the folders macOS manages at the top of a drive, permissions, creation dates, and modification dates that differ by up to two seconds. If the drive with the originals has another format than APFS, it also leaves out files starting with `._` in which macOS keeps tags, and says how many. It compares the tags themselves.
 
 ### Not an offline copy
 
-`boxbackup compare --offline` accepts a copy only if it survives the loss of the drive you back up. Nothing was changed.
+`rrbackup compare --offline` accepts a copy only if it survives the loss of the drive you back up. Nothing was changed.
 
 - **`Both are on the same physical drive`:** they are two parts of one drive and would break or get lost together. Restore to a different drive.
 - **`One of these is a disk image`:** a disk image is only a file on some other drive. Restore to a drive of its own.
@@ -331,14 +330,14 @@ It ignores `.DS_Store` files, the folders macOS manages at the top of a drive, p
 
 Something stored online is no longer what your Mac sent, or is missing.
 
-1. Write down the message and the date. Then read everything again with the command below. If it reaches `DATA CHECKED`, everything stored is intact now, and a bad connection was the likely cause. Run `boxbackup backup` and then `boxbackup check`. If it happens more than once, treat it as damage.
+1. Write down the message and the date. Then read everything again with the command below. If it reaches `DATA CHECKED`, everything stored is intact now, and a bad connection was the likely cause. Run `rrbackup backup` and then `rrbackup check`. If it happens more than once, treat it as damage.
 
    ```sh
-   boxbackup check --data-only
+   rrbackup check --data-only
    ```
 
 2. If it fails again, don't delete anything. Your drive and `Second Copy` still have your files.
-3. If you need files from the backup, run `boxbackup restore`. It restores everything that isn't damaged and lists the rest. It can try each damaged piece for 15 minutes before it continues. For the rest, see [If the online backup is gone](#if-the-online-backup-is-gone).
+3. If you need files from the backup, run `rrbackup restore`. It restores everything that isn't damaged and lists the rest. It can try each damaged piece for 15 minutes before it continues. For the rest, see [If the online backup is gone](#if-the-online-backup-is-gone).
 4. [Start a new backup](#start-a-new-backup).
 
 ### Unusual changes
@@ -352,33 +351,22 @@ If you didn't, ransomware may have changed them, or files may have disappeared f
 The file that lists your backups on this Mac can't be read. The backup itself is not affected. Set the records aside:
 
 ```sh
-mv ~/.boxbackup ~/boxbackup-old-$(date +%Y-%m-%d-%H%M%S)
+mv ~/.rrbackup ~/rrbackup-old-$(date +%Y-%m-%d-%H%M%S)
 ```
 
 Then continue as in step 4 of [Use a new Mac](#use-a-new-mac).
 
-### Offline edition
+## Restore without rrbackup
 
-This Mac has the records of the offline edition of boxbackup, which was here for a while in December 2026. Its backup is on a drive named `Vault`. This edition can't open it. Nothing was changed.
-
-- **To get files from `Vault`**, use [the offline edition](https://github.com/polarkodiak/backup/tree/6ba7ba6c730088be27b12e3c3338d8cf91c48ae4) and its recovery page.
-- **To set up an online backup instead**, set the records aside. Then follow the [guide](README.md) from step 3. Keep `Vault` and its sheets until the new backup has passed step 8.
-
-  ```sh
-  mv ~/.boxbackup ~/boxbackup-old-$(date +%Y-%m-%d-%H%M%S)
-  ```
-
-## Restore without boxbackup
-
-Your backup uses standard formats. It can be opened with only [restic](https://restic.net/) and [rclone](https://rclone.org/), even if this repository no longer exists. Use this only if `boxbackup restore` can't be used.
+Your backup uses standard formats. It can be opened with only [restic](https://restic.net/) and [rclone](https://rclone.org/), even if this repository no longer exists. Use this only if `rrbackup restore` can't be used.
 
 You need the paper sheets and an encrypted drive to restore to. In Disk Utility, check that it says APFS (Encrypted).
 
-1. If boxbackup is not installed, download restic and rclone for Mac with Apple silicon from the websites above. Check them as those websites describe. Create a folder named `tools` in your home folder and put the two programs in it, named `restic` and `rclone`.
+1. If rrbackup is not installed, download restic and rclone for Mac with Apple silicon from the websites above. Check them as those websites describe. Create a folder named `tools` in your home folder and put the two programs in it, named `restic` and `rclone`.
 2. Open Terminal and start a clean shell. It knows nothing from other programs, and it forgets everything when it ends.
 
    ```sh
-   env -i HOME="$HOME" TERM="$TERM" LANG="$LANG" PATH="/Library/BoxBackup/tools:$HOME/tools:/usr/bin:/bin:/usr/sbin:/sbin" zsh -f
+   env -i HOME="$HOME" TERM="$TERM" LANG="$LANG" PATH="/Library/RRBackup/tools:$HOME/tools:/usr/bin:/bin:/usr/sbin:/sbin" zsh -f
    ```
 
 3. Paste this whole block. Type the Storagebox username from Sheet 2.
@@ -435,16 +423,16 @@ You need the paper sheets and an encrypted drive to restore to. In Disk Utility,
    exit
    ```
 
-## Remove boxbackup from a Mac
+## Remove rrbackup from a Mac
 
 This removes the program. It doesn't touch this Mac's records, your drives or the online backup.
 
 ```sh
-sudo rm -rf /Library/BoxBackup /etc/paths.d/boxbackup
+sudo rm -rf /Library/RRBackup /etc/paths.d/rrbackup
 ```
 
 Remove the records only if you will never use this backup on this Mac again. [Save your inventory](README.md#save-your-inventory) first, because this can't be undone.
 
 ```sh
-rm -rf ~/.boxbackup ~/Library/Caches/boxbackup
+rm -rf ~/.rrbackup ~/Library/Caches/rrbackup
 ```

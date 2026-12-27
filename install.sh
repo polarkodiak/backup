@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs boxbackup, restic and rclone in /Library/BoxBackup on a Mac with Apple silicon.
+# Installs rrbackup, restic and rclone in /Library/RRBackup on a Mac with Apple silicon.
 # Only an administrator can change files there, so other programs you run can't replace them.
 # Every file must match a SHA-256 below. Those of restic and rclone were checked against their publishers' signatures.
 set -eu
@@ -7,14 +7,14 @@ umask 077
 unset CDPATH ENV BASH_ENV PERL5OPT PERL5LIB UNZIP UNZIPOPT
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
-PLACE=/Library/BoxBackup
+PLACE=/Library/RRBackup
 RESTIC=0.20.0
 RCLONE=1.76.1
 SUM_RESTIC_DOWNLOAD=0962c515acd9fb6937a658e9d8505200f72a6a0c6a2d334c0290b8002377dfb7
 SUM_RCLONE_DOWNLOAD=f8a11796fca19cf93e8f2ea9975c63ce976b48975af3f3ccf734441479eac292
 SUM_RESTIC=9263cc41641f056b32a09ac133974bed8359d3310d2f42f9e9e46b19760d80bf
 SUM_RCLONE=51a57a38e5f45fab1ab3e0b90f97674b3d66180719bc89018ace9b99d78761f5
-SUM_BOXBACKUP=d273fe439c3641b298c6204b7951222f45a232307d32f62c5091ca6b66c7b2f5
+SUM_RRBACKUP=63a2879c8be92893a934c4872eebfed22fd9dea049ed1cf3ca4375df902f771e
 
 stop() { printf '\nSTOP: %s\n' "$1" >&2; exit 1; }
 matches() { [ "$(shasum -a 256 "$2" | cut -d ' ' -f 1)" = "$1" ] || stop "$3 is not the expected file. Nothing was started. Download this guide again."; }
@@ -27,7 +27,7 @@ xcode-select -p >/dev/null 2>&1 || stop "Apple's command line tools are missing.
 /usr/bin/python3 -I -c 'import sys; sys.exit(sys.version_info < (3, 9))' || stop "Update macOS and Apple's command line tools."
 
 here=$(cd "$(dirname "$0")" && pwd -P)
-matches "$SUM_BOXBACKUP" "$here/backup.py" "backup.py"
+matches "$SUM_RRBACKUP" "$here/backup.py" "backup.py"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 if [ -d "$here/offline" ]; then
@@ -50,7 +50,7 @@ bunzip2 "$work/restic.bz2"
 unzip -q -j "$work/rclone.zip" "rclone-v$RCLONE-osx-arm64/rclone" -d "$work"
 
 echo "Installing in $PLACE. Type your Mac login password if asked. Nothing appears as you type."
-for path in "$PLACE" "$PLACE/tools" "$PLACE/tools/restic" "$PLACE/tools/rclone" "$PLACE/boxbackup" /etc/paths.d /etc/paths.d/boxbackup; do
+for path in "$PLACE" "$PLACE/tools" "$PLACE/tools/restic" "$PLACE/tools/rclone" "$PLACE/rrbackup" /etc/paths.d /etc/paths.d/rrbackup; do
     [ ! -L "$path" ] || stop "Unexpected link at $path."
 done
 sudo install -d -o root -g wheel -m 755 "$PLACE" "$PLACE/tools"
@@ -61,16 +61,16 @@ stage=$(sudo mktemp -d "$PLACE/.stage.XXXXXXXX")
 sudo chmod 755 "$stage"
 trap 'sudo rm -rf "$stage"; rm -rf "$work"' EXIT
 sudo install -o root -g wheel -m 644 "$work/restic" "$work/rclone" "$stage/"
-sudo install -o root -g wheel -m 644 "$here/backup.py" "$stage/boxbackup"
+sudo install -o root -g wheel -m 644 "$here/backup.py" "$stage/rrbackup"
 matches "$SUM_RESTIC" "$stage/restic" "The staged restic"
 matches "$SUM_RCLONE" "$stage/rclone" "The staged rclone"
-matches "$SUM_BOXBACKUP" "$stage/boxbackup" "The staged boxbackup"
-sudo chmod 755 "$stage/restic" "$stage/rclone" "$stage/boxbackup"
+matches "$SUM_RRBACKUP" "$stage/rrbackup" "The staged rrbackup"
+sudo chmod 755 "$stage/restic" "$stage/rclone" "$stage/rrbackup"
 sudo mv -f "$stage/restic" "$PLACE/tools/restic"
 sudo mv -f "$stage/rclone" "$PLACE/tools/rclone"
-sudo mv -f "$stage/boxbackup" "$PLACE/boxbackup"
-printf '%s\n' "$PLACE" | sudo tee /etc/paths.d/boxbackup >/dev/null
-sudo chmod 644 /etc/paths.d/boxbackup
+sudo mv -f "$stage/rrbackup" "$PLACE/rrbackup"
+printf '%s\n' "$PLACE" | sudo tee /etc/paths.d/rrbackup >/dev/null
+sudo chmod 644 /etc/paths.d/rrbackup
 "$PLACE/tools/restic" version
 "$PLACE/tools/rclone" version | head -n 1
 printf '\nINSTALLED. Close this Terminal window and open a new one.\n'

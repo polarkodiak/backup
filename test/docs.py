@@ -16,7 +16,7 @@ DIFFERENT = {
                   "Step 9. Keep it working", "Renew the offline copy"},
     "RECOVERY.md": {"If the online backup is gone", "Lock someone out", "Start a new backup",
                     "The online storage is getting full", "No answer", "Login refused", "Other files are in the way",
-                    "Server identity", "SSH keys", "Restore without boxbackup"},
+                    "Server identity", "SSH keys", "Restore without rrbackup"},
 }
 
 
@@ -84,9 +84,9 @@ def check_page(name, text, pages):
     for language, body in blocks(text):
         assert language in ("sh", "zsh"), language
         subprocess.run(["zsh", "-fn"], input=body.encode(), check=True)
-    for command in re.findall(r"boxbackup ([a-z]+)", "\n".join(re.findall(r"`[^`\n]+`", text))
+    for command in re.findall(r"rrbackup ([a-z]+)", "\n".join(re.findall(r"`[^`\n]+`", text))
                               + "\n".join(body for _, body in blocks(text))):
-        assert command in b.COMMANDS, f"{name}: there is no command boxbackup {command}"
+        assert command in b.COMMANDS, f"{name}: there is no command rrbackup {command}"
 
 
 def check_provider(folder, provider, pages):
@@ -115,7 +115,7 @@ def check_provider(folder, provider, pages):
 
 
 def main():
-    set_value("install.sh", r"(?m)(^SUM_BOXBACKUP=)\S+()$")
+    set_value("install.sh", r"(?m)(^SUM_RRBACKUP=)\S+()$")
     for folder in b.PROVIDERS:
         set_value(f"{folder}/README.md", r'(echo ")\S+(  install\.sh")')
     pages = {str(path.relative_to(ROOT)): path.read_text() for path in sorted(ROOT.rglob("*.md"))}

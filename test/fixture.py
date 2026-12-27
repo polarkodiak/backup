@@ -1,4 +1,4 @@
-"""Shared by the tests: a local SFTP server, and boxbackup pointed at it instead of Hetzner or HostBrr."""
+"""Shared by the tests: a local SFTP server, and rrbackup pointed at it instead of Hetzner or HostBrr."""
 import contextlib
 import importlib.machinery
 import importlib.util
@@ -15,10 +15,10 @@ import time
 
 sys.dont_write_bytecode = True
 MAC = sys.platform == "darwin"
-SOURCE = Path(os.environ.get("BOXBACKUP") or Path(__file__).resolve().parents[1] / "backup.py")
-TOOLS = Path(os.environ.get("BOXBACKUP_TOOLS") or SOURCE.resolve().parent / "tools")
-loader = importlib.machinery.SourceFileLoader("boxbackup", str(SOURCE))
-b = importlib.util.module_from_spec(importlib.util.spec_from_loader("boxbackup", loader))
+SOURCE = Path(os.environ.get("RRBACKUP") or Path(__file__).resolve().parents[1] / "backup.py")
+TOOLS = Path(os.environ.get("RRBACKUP_TOOLS") or SOURCE.resolve().parent / "tools")
+loader = importlib.machinery.SourceFileLoader("rrbackup", str(SOURCE))
+b = importlib.util.module_from_spec(importlib.util.spec_from_loader("rrbackup", loader))
 loader.exec_module(b)
 
 
@@ -61,7 +61,7 @@ class Server:
 
 
 class Terminal:
-    """Runs one boxbackup command the way a person does, in a terminal."""
+    """Runs one rrbackup command the way a person does, in a terminal."""
 
     def __init__(self, command, env):
         import pty

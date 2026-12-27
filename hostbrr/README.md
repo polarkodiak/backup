@@ -2,7 +2,7 @@
 
 This is the complete guide for a backup in a HostBrr Storagebox in the United States. It is for Macs with Apple silicon (M1 or later) and macOS 26 or later. For Hetzner, use [the other guide](../hetzner/README.md).
 
-**Already set up?** Never run the setup again for an existing backup. To continue it on another Mac, see [Use a new Mac](RECOVERY.md#use-a-new-mac). To get a newer boxbackup, see [Update the tools](#update-the-tools).
+**Already set up?** Never run the setup again for an existing backup. To continue it on another Mac, see [Use a new Mac](RECOVERY.md#use-a-new-mac). To get a newer rrbackup, see [Update the tools](#update-the-tools).
 
 **Lost a file, a drive or your Mac? Go straight to [RECOVERY.md](RECOVERY.md).**
 
@@ -11,10 +11,10 @@ Do the steps in order and finish each one before starting the next. If you see s
 ## How your files are protected
 
 - **Encrypted twice on your Mac.** restic encrypts your files with AES-256. rclone then encrypts the result again with XSalsa20-Poly1305 and a different 256-bit key. The server receives only unreadable data with unreadable names.
-- **Passwords stronger than 256 bits.** boxbackup makes each password from 270 random bits. It refuses anything that doesn't have the exact form of such a password.
-- **Passwords never saved by boxbackup.** It asks for them each time and passes them on in memory only.
+- **Passwords stronger than 256 bits.** rrbackup makes each password from 270 random bits. It refuses anything that doesn't have the exact form of such a password.
+- **Passwords never saved by rrbackup.** It asks for them each time and passes them on in memory only.
 - **The server is checked first.** If it can't prove that it is the right one, no password is sent.
-- **Old backups stay.** boxbackup can't delete or replace backup data. But whoever has your storage password can, and HostBrr keeps no snapshots and can't bring deleted files back. That is why this guide renews your offline copy, `Second Copy`, every month.
+- **Old backups stay.** rrbackup can't delete or replace backup data. But whoever has your storage password can, and HostBrr keeps no snapshots and can't bring deleted files back. That is why this guide renews your offline copy, `Second Copy`, every month.
 - **An incomplete backup says so.** Whether every file could be read is stored with each backup, so any Mac can see it.
 
 [SECURITY.md](../SECURITY.md) explains the design, its limits and what was tested.
@@ -33,11 +33,11 @@ Do the steps in order and finish each one before starting the next. If you see s
 
 1. Open **System Settings > General > Software Update** and check for updates. Before upgrading to macOS 28, migrate any encrypted Mac OS Extended drives using [step 4](#step-4-encrypt-your-drives) on a compatible Mac. Then install updates. This guide needs macOS 26 or later.
 2. Open **System Settings > Privacy & Security > FileVault**. If it is off, turn it on and choose to create a recovery key instead of using your iCloud account. Write the key on paper. Wait until encryption finishes.
-3. Use a long login password that you use nowhere else. boxbackup can't make this one for you. The Mac's own chip limits how fast anyone can guess it.
+3. Use a long login password that you use nowhere else. rrbackup can't make this one for you. The Mac's own chip limits how fast anyone can guess it.
 4. Open **System Settings > General > AirDrop & Handoff** (or **AirDrop & Continuity**) and turn off **Allow Handoff between this Mac and your iCloud devices**. Otherwise a copied password is also sent to your other devices.
 5. In the System Settings search field, type `clipboard`. If a clipboard history is on, turn it off. Quit any other app that records the clipboard or the screen.
 
-## Step 2. Install boxbackup
+## Step 2. Install rrbackup
 
 1. Open **Applications > Utilities > Terminal**. In the menu bar choose **Terminal > Secure Keyboard Entry**, so that it has a checkmark. This limits keyboard monitoring. Use a trusted Mac and avoid screen sharing.
 
@@ -49,7 +49,7 @@ Do the steps in order and finish each one before starting the next. If you see s
    xcode-select --install
    ```
 
-3. If Downloads already holds a folder or ZIP named `backup-main` or `boxbackup-main`, move it to the Trash. Then open [this repository's main page](https://github.com/polarkodiak/backup) in your browser. Click **Code**, then **Download ZIP**. In Downloads, double-click the ZIP if there is no folder named `backup-main` yet.
+3. If Downloads already holds a folder or ZIP named `backup-main`, move it to the Trash. Then open [this repository's main page](https://github.com/polarkodiak/backup) in your browser. Click **Code**, then **Download ZIP**. In Downloads, double-click the ZIP if there is no folder named `backup-main` yet.
 
 4. Go to that folder. If macOS asks whether Terminal may access Downloads, click **Allow**.
 
@@ -60,7 +60,7 @@ Do the steps in order and finish each one before starting the next. If you see s
 5. Check the installer. The answer must be exactly `install.sh: OK`. If it isn't, stop, delete the folder and the ZIP, and download again. This detects a damaged download. If someone you trust, such as an auditor, gave you the installer's SHA-256 separately, it must also be the same as the one in this command.
 
    ```sh
-   echo "d7780f8db97f356663dc4de7b5aeb2cfc291bddb8caf8448b5a030e7ca9b7854  install.sh" | shasum -a 256 -c
+   echo "987dc1d660dae0e64b2b7adc8d21c3ff43d303640c3c0a88d558335a31d9ce31  install.sh" | shasum -a 256 -c
    ```
 
 6. Install. Type your Mac login password when asked. Nothing appears as you type.
@@ -74,7 +74,7 @@ Do the steps in order and finish each one before starting the next. If you see s
 7. Close the Terminal window and open a new one. This must show a list of commands:
 
    ```sh
-   boxbackup --help
+   rrbackup --help
    ```
 
 ## Step 3. Make the passwords
@@ -85,7 +85,7 @@ Do this alone, with no screen sharing, and not in view of a camera.
 2. Run this and type `HostBrr`. It shows six passwords once.
 
    ```sh
-   boxbackup passwords
+   rrbackup passwords
    ```
 
 3. Copy each password by hand onto both copies of its sheet:
@@ -120,14 +120,14 @@ Open **Disk Utility** and choose **View > Show All Devices**. In the sidebar, cl
 
 ### If it says anything else
 
-Your files are not encrypted, or are in a format boxbackup doesn't accept. Don't erase or convert this drive. Move to a new one:
+Your files are not encrypted, or are in a format rrbackup doesn't accept. Don't erase or convert this drive. Move to a new one:
 
 1. [Erase an empty drive](#erase-a-drive-and-encrypt-it). Give it a simple name, such as `Family Photos`, and use the **Drive** password. It becomes your main drive.
 2. Connect both drives. In Finder, open the old one, show hidden files with **Shift-Command-period**, and press **Command-A**, then **Command-C**. Open the new one and press **Command-V**. Wait until copying finishes.
 3. Compare every file on both drives. This can take hours and changes nothing.
 
    ```sh
-   boxbackup compare
+   rrbackup compare
    ```
 
    At `Drive or folder with the originals`, type the old drive's name. At `Drive or folder with the copy`, type the new drive's name.
@@ -155,12 +155,12 @@ HostBrr gives money back only within the first 7 days, and not for payments with
 1. Open [hostbrr.com/storageboxes.html](https://hostbrr.com/storageboxes.html) and choose:
    - **Capacity:** at least a third larger than the space your files use now, and more if they grow quickly. You can switch to a larger one at any time.
    - **Billing cycle:** Monthly. Pay for a year only after step 8 has worked.
-   - **Location: United States.** The page starts with Germany, and boxbackup can't use that server.
+   - **Location: United States.** The page starts with Germany, and rrbackup can't use that server.
    - Click **Order Now**.
 2. **Domain:** the form needs one, but the backup doesn't use it, and you don't have to own it. Make one up that ends in `.example`, with some digits, such as `drive4821.example`. Don't use your name. Click **Continue**. The summary must show `USA` after the size.
 3. Create an account. Give it a password of at least 44 uniformly random upper- and lowercase letters and digits, made by your password manager. If HostBrr doesn't accept that length, use the longest it accepts. Pay by card or PayPal.
 4. Log in to the [client area](https://my.hostbrr.com/client/login). Click your name at the top right, then **Manage Account**, then the **Authentication** tab. Tick **Enable Two-Factor Authentication** and set up your authenticator app. Write the client area's username on both copies of Sheet 2, and also the secret or recovery code if it shows one.
-5. When HostBrr reports that the Storagebox is ready, open its page in the client area. It shows a hostname, a username and a password. **The hostname must be `ftpus1.hostypanel.com`.** If it is another one, stop: boxbackup doesn't know that server and refuses it. Open a ticket and ask HostBrr to move you to `ftpus1.hostypanel.com` or to give your money back.
+5. When HostBrr reports that the Storagebox is ready, open its page in the client area. It shows a hostname, a username and a password. **The hostname must be `ftpus1.hostypanel.com`.** If it is another one, stop: rrbackup doesn't know that server and refuses it. Open a ticket and ask HostBrr to move you to `ftpus1.hostypanel.com` or to give your money back.
 6. Write the Storagebox username on both copies of Sheet 2.
 7. Open the control panel, DirectAdmin, from that page. The address must start with `https://`, and the browser must not show a warning. Log in with the username and password from the page.
 8. Change that password in DirectAdmin, not in the client area, which could store the new one and show it on the page. Click your username at the top right, then **Password**. Enter the password from the page, then **Access** from Sheet 2 twice, exactly as written. If it offers to change several passwords, such as those for FTP and the database, choose all of them. Save. If you can't find something in DirectAdmin, type its name in the search field at the top.
@@ -174,7 +174,7 @@ Use this Storagebox for nothing else. Install no app such as Nextcloud and put n
 2. Run this once:
 
    ```sh
-   boxbackup start
+   rrbackup start
    ```
 
 3. Answer its questions:
@@ -189,9 +189,9 @@ Use this Storagebox for nothing else. Install no app such as Nextcloud and put n
 
    Nothing appears while you type a password. Capitals, spaces and hyphens don't matter here. Typing from paper proves that your handwriting works. Two extra characters in each password reveal almost every mistake at once. The rest show up when the login or the test fails.
 
-   If a password is refused, or the server refuses the login, compare both copies of the sheet and correct the wrong one. If neither works, press **Control-C** and run `boxbackup passwords` again. Copy only the password you need from the new set and cross out the old one. For Access, also set the new one in DirectAdmin, as in step 5. Then run `boxbackup start` again. This is safe now, because nothing is backed up yet. After three refused logins in a row, wait an hour, because HostBrr can block your internet address for a while.
+   If a password is refused, or the server refuses the login, compare both copies of the sheet and correct the wrong one. If neither works, press **Control-C** and run `rrbackup passwords` again. Copy only the password you need from the new set and cross out the old one. For Access, also set the new one in DirectAdmin, as in step 5. Then run `rrbackup start` again. This is safe now, because nothing is backed up yet. After three refused logins in a row, wait an hour, because HostBrr can block your internet address for a while.
 
-4. Wait for `SETUP COMPLETE`. boxbackup has now encrypted a test file, uploaded it, downloaded it, decrypted it and compared it. It has also confirmed both encryption layers on every stored file. Your own files are not backed up yet. [Save your inventory](#save-your-inventory) now.
+4. Wait for `SETUP COMPLETE`. rrbackup has now encrypted a test file, uploaded it, downloaded it, decrypted it and compared it. It has also confirmed both encryption layers on every stored file. Your own files are not backed up yet. [Save your inventory](#save-your-inventory) now.
 
 ### Save your inventory
 
@@ -199,13 +199,13 @@ The inventory is this Mac's list of your backups. Its value, a long number calle
 
 The first time only, [erase the USB stick and encrypt it](#erase-a-drive-and-encrypt-it). Name it `Records` and use the **Drive** password. If the drive you back up still has an older password, that's fine.
 
-Do this whenever boxbackup shows a line starting with `Inventory SHA-256`:
+Do this whenever rrbackup shows a line starting with `Inventory SHA-256`:
 
 1. Save the 64 characters with today's date in your password manager, or by hand on paper. Not only on this Mac. Keep the older values too.
 2. Connect and unlock `Records`. Then run:
 
    ```sh
-   boxbackup records
+   rrbackup records
    ```
 
 3. Enter the value **from where you saved it**, not from the Terminal window. This proves that you saved it correctly. Type `Records` as the drive.
@@ -219,20 +219,20 @@ To use the copy, see [Verified recovery](RECOVERY.md#verified-recovery).
 2. Start the backup. At `The last Inventory SHA-256 you saved`, enter the value from step 6. If macOS asks whether Terminal may access files on a removable volume, click **Allow**.
 
    ```sh
-   boxbackup backup
+   rrbackup backup
    ```
 
 3. Wait for `BACKUP COMPLETE`. Copy the line below it, starting with `Backup 1`, into your paper record. Then [save your inventory](#save-your-inventory). If the backup is interrupted, run the same command again. It continues where it stopped.
 4. Download and check everything that is now stored. At `The last Inventory SHA-256 you saved`, enter the value you saved in point 3. It proves that no backup is missing.
 
    ```sh
-   boxbackup check
+   rrbackup check
    ```
 
 5. Wait for `FULL CHECK COMPLETE`. If the check is interrupted, you can read only the missing parts with the command below. It ends with `CHECK FINISHED IN SEVERAL RUNS`, which is good enough here.
 
    ```sh
-   boxbackup check --continue
+   rrbackup check --continue
    ```
 
 ## Step 8. Prove that you can restore
@@ -245,7 +245,7 @@ A backup counts only once you have restored it. Until the end of this step, don'
 2. Connect and unlock `Second Copy`. Restore everything:
 
    ```sh
-   boxbackup restore
+   rrbackup restore
    ```
 
    - Type the passwords from the **second** copy of your sheets.
@@ -256,7 +256,7 @@ A backup counts only once you have restored it. Until the end of this step, don'
 4. Eject `Second Copy`, connect it again and unlock it. Also connect the drive you back up. Then compare every file:
 
    ```sh
-   boxbackup compare --offline
+   rrbackup compare --offline
    ```
 
    - For the originals, type the name of the drive you back up.
@@ -267,10 +267,10 @@ A backup counts only once you have restored it. Until the end of this step, don'
 7. Check that nobody can log in without your password. Type `HostBrr`, the username and **Access**, and wait for `NO SSH KEYS`.
 
    ```sh
-   boxbackup keys
+   rrbackup keys
    ```
 
-8. In Finder, copy the `backup-main` folder from Downloads to `Second Copy`, including its `offline` folder, so that you can install boxbackup even without GitHub. A Mac that has never had Apple's command line tools still needs the internet once to get them. Then eject and unplug `Second Copy`. It is now your offline copy. Keep it in another building if you can.
+8. In Finder, copy the `backup-main` folder from Downloads to `Second Copy`, including its `offline` folder, so that you can install rrbackup even without GitHub. A Mac that has never had Apple's command line tools still needs the internet once to get them. Then eject and unplug `Second Copy`. It is now your offline copy. Keep it in another building if you can.
 9. Put each sheet in its own envelope and hide or lock them away:
    - Keep the two copies of each sheet in two different buildings.
    - Keep Sheet 1 and Sheet 2 apart.
@@ -284,13 +284,13 @@ You are done.
 
 | When | Do this |
 | --- | --- |
-| After important changes, and at least once a week | Connect the drive, quit apps that use it and run `boxbackup backup`. Enter the last inventory value you saved. Copy the `Backup` line into your record and [save your inventory](#save-your-inventory). |
+| After important changes, and at least once a week | Connect the drive, quit apps that use it and run `rrbackup backup`. Enter the last inventory value you saved. Copy the `Backup` line into your record and [save your inventory](#save-your-inventory). |
 | Every month | [Update the tools](#update-the-tools). [Renew the offline copy](#renew-the-offline-copy). In DirectAdmin, check that less than 75% of the space is used. |
-| Every three months | Run `boxbackup check`, enter the last inventory value you saved and wait for `FULL CHECK COMPLETE`. |
+| Every three months | Run `rrbackup check`, enter the last inventory value you saved and wait for `FULL CHECK COMPLETE`. |
 
 **Don't skip the monthly copy.** If someone deletes the online backup, `Second Copy` and your drive are all you have. Whatever is newer than `Second Copy` then exists only on the drive.
 
-Weekly matters too. boxbackup warns you if a backup has disappeared, but only when you run it.
+Weekly matters too. rrbackup warns you if a backup has disappeared, but only when you run it.
 
 A check and a full restore each download everything. HostBrr includes five times the size of your Storagebox per month, which is enough for both.
 
@@ -300,11 +300,11 @@ Back up from one Mac at a time. If a backup has disappeared or anything looks wr
 
 The old copy stays until the new one has proven itself. Never delete it first, even if space is short.
 
-1. Run `boxbackup backup` and wait for `BACKUP COMPLETE`.
+1. Run `rrbackup backup` and wait for `BACKUP COMPLETE`.
 2. Connect and unlock `Second Copy`. If it has too little space for another full copy, stop. Use a larger empty drive, or an additional one, [erased and encrypted](#erase-a-drive-and-encrypt-it) with the **Copy** password.
 3. Restore everything and compare it, as in points 2 to 5 of [step 8](#step-8-prove-that-you-can-restore). You need `RESTORE COMPLETE` and then `SAME`.
 4. Open several files of every kind in the new folder, old ones and new ones. `SAME` means that the copy matches your drive. It can't tell whether the files on your drive are still good.
-5. Only now delete the oldest `Restored-…` folder, and only if you need the space. If it holds older versions that you may still need, first run `boxbackup check` and wait for `FULL CHECK COMPLETE`. That proves that the online backup is intact and that no backup is missing.
+5. Only now delete the oldest `Restored-…` folder, and only if you need the space. If it holds older versions that you may still need, first run `rrbackup check` and wait for `FULL CHECK COMPLETE`. That proves that the online backup is intact and that no backup is missing.
 6. Eject and unplug the drive.
 
 ### Update the tools
@@ -312,18 +312,18 @@ The old copy stays until the new one has proven itself. Never delete it first, e
 Before a macOS upgrade, read the note at the start of [step 4](#step-4-encrypt-your-drives). Then update restic and rclone. Run these one at a time. Both programs verify the publisher's signature before they replace themselves.
 
 ```sh
-sudo /Library/BoxBackup/tools/restic self-update
+sudo /Library/RRBackup/tools/restic self-update
 ```
 
 ```sh
-sudo /Library/BoxBackup/tools/rclone selfupdate
+sudo /Library/RRBackup/tools/rclone selfupdate
 ```
 
 ```sh
-boxbackup list
+rrbackup list
 ```
 
-To update boxbackup itself, repeat [step 2](#step-2-install-boxbackup) with a new download. That also puts back the restic and rclone versions listed in the installer, so run the commands above afterwards. Your records and your backup stay as they are. Don't run `boxbackup start` again.
+To update rrbackup itself, repeat [step 2](#step-2-install-rrbackup) with a new download. That also puts back the restic and rclone versions listed in the installer, so run the commands above afterwards. Your records and your backup stay as they are. Don't run `rrbackup start` again.
 
 ### What is not backed up
 
