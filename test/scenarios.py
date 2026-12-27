@@ -18,20 +18,31 @@ import traceback
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import docs
-from fixture import MAC, Server, Terminal, TOOLS, b, digest_shown, passwords, random_file
+from fixture import MAC, Relay, Server, Terminal, TOOLS, b, digest_shown, passwords, random_file
 
 CLI = [sys.executable if not MAC else "/usr/bin/python3", "-E", "-s", str(Path(__file__).with_name("cli.py"))]
-LOGIN, MAIN = "u123456-sub1", "u123456"
+HETZNER, HOSTBRR = b.PROVIDERS["hetzner"], b.PROVIDERS["hostbrr"]
+MAIN = "u123456"
 
 
 class Case:
-    def __init__(self, base, volumes):
+    def __init__(self, base, volumes, provider):
         self.work = Path(tempfile.mkdtemp(dir=base)).resolve()
         self.home, self.volumes, self.pw = self.work / "home", volumes, passwords()
         self.home.mkdir()
         self.store = self.work / "box/home"
-        self.server = Server(self.work, LOGIN, self.pw["Access"], self.store / b.FOLDER)
-        self.servers = {LOGIN: (self.server.port, self.server.pin)}
+        self.folder = self.store / b.FOLDER
+        self.provider, self.hetzner = provider, provider is HETZNER
+        self.user = "u123456-sub1" if self.hetzner else "abcd1234"
+        self.login = (("or HostBrr? ", provider.name), (f"like {provider.example.split()[-1]}: ", self.user))
+        self.root = self.folder if self.hetzner else self.store
+        self.server = Server(self.work, self.user, self.pw["Access"], self.root)
+        if not self.hetzner:
+            # A new account at HostBrr already has folders of its control panel.
+            for name in ("domains/macdrive.example/public_html", "backups", "imap"):
+                (self.store / name).mkdir(parents=True)
+            (self.store / ".shadow").write_text("x")
+        self.servers = {self.user: (self.server.port, self.server.pin)}
         self.extra, self.others, self.saved = {}, [], {}
         tag = self.work.name[-6:]
         self.source, self.spare = volumes.make("Family Photos " + tag), volumes.make("Spare " + tag)
@@ -76,7 +87,7 @@ class Case:
         return seen
 
     def start(self):
-        return self.run("start", ("sub1: ", LOGIN), ("back up: ", self.source.name), ("continue: ", "NEW"),
+        return self.run("start", *self.login, ("back up: ", self.source.name), ("continue: ", "NEW"),
                         *self.secrets(), has=("SETUP COMPLETE", "Both encryption layers confirmed"))
 
     def backup(self, *steps, **options):
@@ -108,11 +119,11 @@ class Case:
         env = dict(b.base_environment(), HOME=str(self.home), RESTIC_CACHE_DIR=str(self.work / "attacker"))
         def hide(name):
             return b.run([str(TOOLS / "rclone"), "obscure", "-"], env, self.pw[name].encode()).decode().strip()
-        env.update(RCLONE_CONFIG_HETZNER_TYPE="local", RCLONE_CONFIG_SECRET_TYPE="crypt",
-                   RCLONE_CONFIG_SECRET_REMOTE=str(self.store / b.FOLDER / "backup"),
+        env.update(RCLONE_CONFIG_STORAGE_TYPE="local", RCLONE_CONFIG_SECRET_TYPE="crypt",
+                   RCLONE_CONFIG_SECRET_REMOTE=str(self.folder / "backup"),
                    RCLONE_CONFIG_SECRET_PASSWORD=hide("Crypt"), RCLONE_CONFIG_SECRET_PASSWORD2=hide("Salt"))
         b.TOOLS = TOOLS
-        return b.Box(env, self.pw["Restic"])
+        return b.Box(self.provider, env, self.pw["Restic"])
 
     def forget_mac(self):
         """The Mac is lost. A new one has nothing on it."""
@@ -221,23 +232,23 @@ def lost_mac(c):
     c.backup()
     c.forget_mac()
     c.run("backup", status=1, has="boxbackup recover")
-    seen = c.run("restore", ("sub1: ", LOGIN), *c.secrets(), NEWEST, ALL, ("own disk: ", c.spare.name),
+    seen = c.run("restore", *c.login, *c.secrets(), NEWEST, ALL, ("own disk: ", c.spare.name),
                  has=("passwords are enough", "RESTORE COMPLETE"))
     same(c.source, c.restored(seen))
-    c.run("find", ("*.jpg: ", "day*"), ("sub1: ", LOGIN), *c.secrets(), has="/Trips/Day One.txt   (backup 1)")
+    c.run("find", ("*.jpg: ", "day*"), *c.login, *c.secrets(), has="/Trips/Day One.txt   (backup 1)")
 
 
 def new_mac(c):
     c.start()
     c.backup()
     c.forget_mac()
-    steps = (("sub1: ", LOGIN), ("from now on: ", c.source.name), *c.secrets())
+    steps = (*c.login, ("from now on: ", c.source.name), *c.secrets())
     c.run("reconnect", *steps, ("to stop: ", ""), status=1, has="Nothing was changed")
     c.run("reconnect", *steps, ("to stop: ", "MATCHES"), has="RECONNECTED")
     c.backup(has="Backup 2 ")
     c.run("start", status=1, has="already complete")
     c.forget_mac()
-    c.run("start", ("sub1: ", LOGIN), ("back up: ", c.source.name), ("continue: ", "NEW"), *c.secrets(), status=1,
+    c.run("start", *c.login, ("back up: ", c.source.name), ("continue: ", "NEW"), *c.secrets(), status=1,
           has="already holds a backup")
     assert not c.records.exists()
 
@@ -266,6 +277,16 @@ def inventory_recovery(c):
     assert c.records.read_bytes() == kept
     c.saved[c.home] = value
     c.backup(has=("BACKUP COMPLETE", "Backup 2 "))
+    # Later this Mac has a new backup elsewhere. The old one can still be opened with its saved inventory.
+    kept_now = c.records.read_bytes()
+    archive.write_bytes(kept_now)
+    c.records.write_text(json.dumps(dict(c.state(), login=c.user[:-1] + "2", repository="a" * 64)))
+    newer = c.records.read_bytes()
+    c.run("recover", path, ("with it: ", b.digest(kept_now)), *c.secrets(), NEWEST, ALL, ("own disk: ", c.spare.name),
+          has="RESTORE COMPLETE", lacks="ADOPT")
+    assert c.records.read_bytes() == newer
+    c.records.write_bytes(kept_now)
+    archive.write_bytes(kept)
     # The saved copy is now one backup behind.
     c.run("recover", *steps[:-2], status=1, has=("no record of", "Verified recovery"))
 
@@ -295,9 +316,9 @@ def second_mac(c):
     c.backup()
     first = c.home
     c.forget_mac()
-    c.run("reconnect", ("sub1: ", LOGIN), ("from now on: ", c.spare.name), *c.secrets(), status=1,
+    c.run("reconnect", *c.login, ("from now on: ", c.spare.name), *c.secrets(), status=1,
           has="Give this drive that name")
-    c.run("reconnect", ("sub1: ", LOGIN), ("from now on: ", c.source.name), *c.secrets(), ("to stop: ", "MATCHES"))
+    c.run("reconnect", *c.login, ("from now on: ", c.source.name), *c.secrets(), ("to stop: ", "MATCHES"))
     c.backup()
     c.backup()
     c.home = first
@@ -348,7 +369,7 @@ def old_records(c):
     b.run([str(TOOLS / "rclone"), "deletefile", "secret:restic/snapshots/" + gone], c.box().env)
     c.settle()
     c.saved[c.home] = value
-    c.backup(status=1, has=("from before the last backup", "gone from Hetzner", gone[:8]))
+    c.backup(status=1, has=("from before the last backup", "gone from the online backup", gone[:8]))
 
 
 def interrupted(c):
@@ -443,17 +464,16 @@ def unread(c):
     first = c.home
     c.run("list", *c.secrets(), has="INCOMPLETE, 1 unread")
     c.forget_mac()
-    login = ("sub1: ", LOGIN)
-    c.run("restore", login, *c.secrets(), ("number you want: ", ""), status=1,
+    c.run("restore", *c.login, *c.secrets(), ("number you want: ", ""), status=1,
           has=("not known to be complete", "The newest complete one is 1."))
-    seen = c.run("restore", login, *c.secrets(), ("number you want: ", "2"), ALL, ("own disk: ", c.spare.name),
+    seen = c.run("restore", *c.login, *c.secrets(), ("number you want: ", "2"), ALL, ("own disk: ", c.spare.name),
                  has=("FILES MAY BE MISSING", "marked INCOMPLETE, 1 unread"), lacks="RESTORE COMPLETE")
     assert not (c.restored(seen) / "Trips/locked.txt").exists()
     assert (c.restored(seen) / "Trips/Day One.txt").read_text() == "hello"
-    seen = c.run("restore", login, *c.secrets(), ("number you want: ", "1"), ALL, ("own disk: ", c.spare.name),
+    seen = c.run("restore", *c.login, *c.secrets(), ("number you want: ", "1"), ALL, ("own disk: ", c.spare.name),
                  has="RESTORE COMPLETE", lacks="MAY BE MISSING")
     assert (c.restored(seen) / "Trips/locked.txt").read_text() == "secret"
-    c.run("reconnect", login, ("from now on: ", c.source.name), *c.secrets(), ("to stop: ", "MATCHES"),
+    c.run("reconnect", *c.login, ("from now on: ", c.source.name), *c.secrets(), ("to stop: ", "MATCHES"),
           has="INCOMPLETE, 1 unread")
     c.run("restore", *c.secrets(), ("number you want: ", ""), status=1, has="not known to be complete")
     # If the note stored with a backup is deleted, the backup doesn't count as complete either.
@@ -471,22 +491,25 @@ def unread(c):
 
 def ssh_keys(c):
     """Someone who had the password has added SSH keys. They are reported and switched off."""
-    main = Server(c.work, MAIN, c.pw["Main"], c.store)
-    c.others.append(main)
-    c.servers[MAIN] = (main.port, main.pin)
-    steps = (("u123456: ", MAIN), ("Main password: ", c.pw["Main"]))
+    steps, places = (*c.login, ("Access password: ", c.pw["Access"])), [""]
+    if c.hetzner:
+        main = Server(c.work, MAIN, c.pw["Main"], c.store)
+        c.others.append(main)
+        c.servers[MAIN] = (main.port, main.pin)
+        steps = (c.login[0], ("u123456: ", MAIN), ("Main password: ", c.pw["Main"]))
+        places = ["", b.FOLDER + "/"]
     c.run("keys", *steps, has="NO SSH KEYS", lacks=("Crypt", "DISABLE"))
     c.start()
-    for folder in (c.store, c.store / b.FOLDER):
-        (folder / ".ssh").mkdir()
-        (folder / ".ssh/authorized_keys").write_text("ssh-ed25519 AAAA someone")
+    for place in places:
+        (c.store / place / ".ssh").mkdir()
+        (c.store / place / ".ssh/authorized_keys").write_text("ssh-ed25519 AAAA someone")
     c.settle()
     c.backup(has=("WARNING: this login also accepts SSH keys", "BACKUP COMPLETE"))
-    both = (" .ssh/authorized_keys", f" {b.FOLDER}/.ssh/authorized_keys")
-    c.run("keys", *steps, ("to stop: ", ""), status=1, has=(*both, "Nothing was changed"))
-    c.run("keys", *steps, ("to stop: ", "DISABLE"), has=(*both, "NO SSH KEYS"))
-    for folder in (c.store, c.store / b.FOLDER):
-        name, = (p.name for p in (folder / ".ssh").iterdir())
+    shown = [f" {place}.ssh/authorized_keys" for place in places]
+    c.run("keys", *steps, ("to stop: ", ""), status=1, has=(*shown, "Nothing was changed"))
+    c.run("keys", *steps, ("to stop: ", "DISABLE"), has=(*shown, "NO SSH KEYS"))
+    for place in places:
+        name, = (p.name for p in (c.store / place / ".ssh").iterdir())
         assert name.startswith("disabled-"), name
     c.settle()
     c.run("keys", *steps, has="NO SSH KEYS", lacks="DISABLE")
@@ -584,19 +607,19 @@ def attacked(c):
     b.run([str(TOOLS / "rclone"), "deletefile", "secret:restic/snapshots/" + gone], box.env)
     c.settle()
     before = c.records.read_bytes()
-    c.backup(status=1, has=("gone from Hetzner", gone[:8], "Stopped before changing anything"))
+    c.backup(status=1, has=("gone from the online backup", gone[:8], "Stopped before changing anything"))
     assert c.records.read_bytes() == before
-    c.run("list", *c.secrets(), has=("gone from Hetzner", "Backup 1 "))
+    c.run("list", *c.secrets(), has=("gone from the online backup", "Backup 1 "))
     c.run("check", *c.secrets(), status=1, has="backups are missing")
     seen = c.run("restore", *c.secrets(), NEWEST, ("for everything: ", "/Trips"), ("own disk: ", c.spare.name),
-                 has=("gone from Hetzner", "RESTORE COMPLETE"))
+                 has=("gone from the online backup", "RESTORE COMPLETE"))
     same(c.source / "Trips", c.restored(seen) / "Trips")
 
 
 def damaged(c):
     c.start()
     c.backup()
-    folder = c.store / b.FOLDER
+    folder = c.folder
     snapshot = c.store / ".zfs/snapshot/2026-12-24T03-00-00"
     shutil.copytree(folder, snapshot / b.FOLDER)
     for path in [snapshot] + list(snapshot.rglob("*")):
@@ -608,9 +631,9 @@ def damaged(c):
     flip_a_byte(pack)
     c.settle()
     began = time.time()
-    c.run("check", *c.secrets(), status=1, has=("DAMAGED: ", "Data stored at Hetzner is damaged"))
+    c.run("check", *c.secrets(), status=1, has=("DAMAGED: ", "Data in the online backup is damaged"))
     assert time.time() - began < 60, "Damage was reported too slowly"
-    c.backup(status=1, has="Data stored at Hetzner is damaged", lacks="Inventory SHA-256:")
+    c.backup(status=1, has="Data in the online backup is damaged", lacks="Inventory SHA-256:")
     c.run("list", *c.secrets(), has="NOT CONFIRMED")
     # Everything that isn't damaged can still be restored.
     terminal = c.begin("restore", *c.secrets(), ("number you want: ", "3"), ALL, ("own disk: ", c.spare.name))
@@ -626,10 +649,13 @@ def damaged(c):
     pack.unlink()
     c.settle()
     c.run("check", *c.secrets(), status=1, has="This part failed")
-    # Everything is deleted. Only Hetzner's own snapshot is left.
+    # Everything is deleted.
     shutil.rmtree(folder / "backup")
     c.settle()
     c.run("restore", *c.secrets(), status=1, has="Found no backup")
+    if not c.hetzner:
+        return
+    # Only Hetzner's own snapshot is left.
     main = Server(c.work, MAIN, c.pw["Main"], c.store.parent)
     c.others.append(main)
     c.servers[MAIN] = (main.port, main.pin)
@@ -653,23 +679,26 @@ def damaged(c):
 
 
 def wrong_answers(c):
-    first = (("sub1: ", LOGIN), ("back up: ", c.source.name), ("continue: ", "NEW"))
-    c.run("start", ("sub1: ", "u123456"), status=1, has="Expected the sub-account username")
-    c.run("start", first[0], ("back up: ", "No Such Drive"), status=1, has="No drive named")
-    c.run("start", *first[:2], ("continue: ", "no"), status=1, has="Nothing was changed")
-    # Another server answers in place of Hetzner. No password may be asked for.
-    right = c.servers[LOGIN]
-    c.servers[LOGIN] = (right[0], b.PIN)
+    first = (*c.login, ("back up: ", c.source.name), ("continue: ", "NEW"))
+    c.run("start", ("or HostBrr? ", "other"), status=1, has="Type Hetzner or HostBrr")
+    c.run("start", first[0], (first[1][0], "a b"), status=1, has="Expected the")
+    if c.hetzner:
+        c.run("start", first[0], (first[1][0], MAIN), status=1, has="Expected the Storage Box sub-account username")
+    c.run("start", *first[:2], ("back up: ", "No Such Drive"), status=1, has="No drive named")
+    c.run("start", *first[:3], ("continue: ", "no"), status=1, has="Nothing was changed")
+    # Another server answers in place of the right one. No password may be asked for.
+    right = c.servers[c.user]
+    c.servers[c.user] = (right[0], c.provider.pin)
     c.run("start", *first, status=1, has="DANGER", lacks="password:")
-    c.servers[LOGIN] = (1, right[1])
+    c.servers[c.user] = (1, right[1])
     c.run("start", *first, status=1, has="did not answer", lacks="password:")
-    c.servers[LOGIN] = right
+    c.servers[c.user] = right
     c.run("start", *first, *c.secrets(Access=b.new_password("Access")), status=1, has="refused the login")
 
 
 def typed_from_paper(c):
     good = dict(c.pw)
-    first = (("sub1: ", LOGIN), ("back up: ", c.source.name), ("continue: ", "NEW"))
+    first = (*c.login, ("back up: ", c.source.name), ("continue: ", "NEW"))
     # Typed from paper: capitals, no hyphens, o for 0 and l for 1. One wrong character is caught.
     typed = good["Crypt"].upper().replace("-", "").replace("0", "O").replace("CRYPT1", "crypt1").replace("1", "l")
     wrong = good["Salt"][:-1] + ("0" if good["Salt"][-1] != "0" else "2")
@@ -696,14 +725,14 @@ def damaged_records(c):
     c.backup()
     path, good = c.records, c.state()
     row = good["snapshots"][0]
-    broken = [dict(good, **change) for change in (dict(login="u1"), dict(source="/tmp/x"), dict(uuid=None),
+    broken = [dict(good, **change) for change in (dict(login="u 1"), dict(provider="other"), dict(provider=None), dict(provider=[]), dict(source="/tmp/x"), dict(uuid=None),
               dict(repository="x"), dict(snapshots=good["snapshots"] * 2), dict(snapshots=[{}]),
               dict(snapshots=[dict(row, time="\x1b[31m")]), dict(snapshots=[dict(row, kind="other")]))]
     for text in ["", "{", '{"format": 1}', "[]", "null", "\u00e9"] + [json.dumps(state) for state in broken]:
         path.write_text(text)
         c.run("backup", status=1, has=("records in", "Your backup is not affected"))
     path.rename(path.with_name("damaged.json"))
-    c.run("reconnect", ("sub1: ", LOGIN), ("from now on: ", c.source.name), *c.secrets(), ("to stop: ", "MATCHES"),
+    c.run("reconnect", *c.login, ("from now on: ", c.source.name), *c.secrets(), ("to stop: ", "MATCHES"),
           has="RECONNECTED")
     # The other small files are replaced, even if they are links. What a link points to stays as it is.
     outside = c.work / "outside"
@@ -725,18 +754,18 @@ def guide_commands(c):
     """Run the commands that RECOVERY.md prints for a restore without boxbackup, changing only the server and places."""
     c.start()
     c.backup()
-    everything = docs.blocks((Path(__file__).resolve().parents[1] / "RECOVERY.md").read_text())
+    everything = docs.blocks((Path(__file__).resolve().parents[1] / c.provider.name.lower() / "RECOVERY.md").read_text())
     clean, = [body for _, body in everything if body.startswith("env -i")]
     manual = [body for language, body in everything if language == "zsh"]
     assert len(manual) == 4
     chosen, target = c.state()["snapshots"][-1]["id"], str(c.spare.parent) + "/"
     c.forget_mac()
-    settings = dict(c.env(), RCLONE_CONFIG_HETZNER_TYPE="local", RESTIC_REPOSITORY="elsewhere", RESTIC_PASSWORD="wrong")
+    settings = dict(c.env(), RCLONE_CONFIG_STORAGE_TYPE="local", RESTIC_REPOSITORY="elsewhere", RESTIC_PASSWORD="wrong")
     zsh = Terminal([shutil.which("zsh"), "-f", "-i"], settings)
 
     def paste(body, *replies, result):
-        for old, new in (("/Library/BoxBackup/tools", TOOLS), ("$LOGIN.your-storagebox.de", "127.0.0.1"),
-                         ("-p 23", f"-p {c.server.port}"), ("PORT=23", f"PORT={c.server.port}"), ("/Volumes/", target)):
+        for old, new in (("/Library/BoxBackup/tools", TOOLS), (c.provider.host("$LOGIN"), "127.0.0.1"),
+                         (f"PORT={c.provider.port}", f"PORT={c.server.port}"), ("/Volumes/", target)):
             body = body.replace(old, str(new))
         time.sleep(.5)
         # Terminal sends pasted text like this.
@@ -747,7 +776,7 @@ def guide_commands(c):
         return zsh.seen[zsh.at:]
     paste(clean, result="% ")
     # The server is not the one the page expects. Then none of the later blocks does anything.
-    paste(manual[0], ("username: ", LOGIN), result="verified: NO, stop here")
+    paste(manual[0], ("username: ", c.user), result="verified: NO, stop here")
     before = len(zsh.seen)
     paste(manual[1], result="% ")
     paste(manual[2], result="% ")
@@ -755,7 +784,7 @@ def guide_commands(c):
     paste("echo still-here", result="\nstill-here")
     assert not any(f"{word} password: " in zsh.seen[before:] for word in b.NAMES) and "for repository" not in zsh.seen[before:]
     assert not list(c.spare.glob("Restored-*"))
-    paste(manual[0].replace(b.PIN, c.server.pin), ("username: ", LOGIN), result="verified: yes")
+    paste(manual[0].replace(c.provider.pin, c.server.pin), ("username: ", c.user), result="verified: yes")
     paste(manual[1], *[(f"{n} password: ", c.pw[n]) for n in ("Access", "Crypt", "Salt")], result="% ")
     restic = ("password for repository: ", c.pw["Restic"])
     paste(manual[2], restic, result=chosen[:8])
@@ -772,7 +801,7 @@ def guide_commands(c):
 
 
 def setup_interrupted(c):
-    first = (("sub1: ", LOGIN), ("back up: ", c.source.name), ("continue: ", "NEW"))
+    first = (*c.login, ("back up: ", c.source.name), ("continue: ", "NEW"))
     terminal = c.begin("start", *first, *c.secrets())
     terminal.expect("Restoring to")
     os.kill(terminal.pid, signal.SIGKILL)
@@ -784,8 +813,9 @@ def setup_interrupted(c):
     second = c.store / "second"
     c.forget_mac()
     c.server.down()
-    c.server = Server(c.work, LOGIN, c.pw["Access"], second)
-    c.servers[LOGIN] = (c.server.port, c.server.pin)
+    c.server = Server(c.work, c.user, c.pw["Access"], second)
+    c.servers[c.user] = (c.server.port, c.server.pin)
+    second /= c.provider.folder
     terminal = c.begin("start", *first, *c.secrets())
     terminal.expect("Restoring to")
     os.kill(terminal.pid, signal.SIGKILL)
@@ -842,6 +872,50 @@ def drive_replaced(c):
     c.run("backup", c.proof(), ("to stop: ", ""), status=1, has="Nothing was changed")
     c.run("backup", c.proof(), ("to stop: ", "REPLACED"), *c.secrets(), has="Backup 2 ")
     c.backup(has="Backup 3 ", lacks="not the drive")
+
+
+def few_connections(c):
+    """HostBrr advises at most eight connections and blocks an address that opens many. Large pieces need fewer files."""
+    relay = Relay(c.server.port)
+    c.servers[c.user] = (relay.port, c.server.pin)
+    for i in range(300):
+        random_file(c.source / f"Trips/{i}.jpg", 40_000)
+    random_file(c.source / "large.bin", 200_000_000)
+    for step in (c.start, c.backup, c.backup, lambda: c.run("check", *c.secrets(), has="FULL CHECK COMPLETE"),
+                 lambda: c.run("restore", *c.secrets(), NEWEST, ALL, ("own disk: ", c.spare.name), has="RESTORE COMPLETE")):
+        relay.peak, relay.total = 0, 0
+        step()
+        print(f"connections: {relay.peak} at a time, {relay.total} in all")
+        # One command can still be closing its last connection while the next one opens its first.
+        assert relay.peak <= 9 and relay.total <= 45, (relay.peak, relay.total)
+    stored = [p for p in c.folder.rglob("*") if p.is_file()]
+    assert max(p.stat().st_size for p in stored) > 60_000_000 and len(stored) < 25, len(stored)
+
+
+def occupied(c):
+    """A backup never goes into a folder that holds something else."""
+    c.folder.mkdir(exist_ok=True)
+    (c.folder / "other.txt").write_text("x")
+    c.settle()
+    steps = (*c.login, ("back up: ", c.source.name), ("continue: ", "NEW"), *c.secrets())
+    c.run("start", *steps, status=1, has=("already holds other files", "Other files are in the way"))
+    assert [p.name for p in c.folder.iterdir()] == ["other.txt"] and not c.records.exists()
+    (c.folder / "other.txt").unlink()
+    c.settle()
+    c.start()
+
+
+def earlier_version(c):
+    """Records from before there was a choice of providers continue to work."""
+    c.start()
+    c.backup()
+    state = c.state()
+    assert state.pop("provider") == "hetzner"
+    c.records.write_text(json.dumps(state))
+    c.saved[c.home] = b.digest(c.records.read_bytes())
+    c.run("list", *c.secrets(), has="Backup 1 ", lacks="WARNING")
+    c.backup(has="Backup 2 ", lacks="no record of")
+    assert "provider" not in c.state()
 
 
 class FakeVolumes:
@@ -920,13 +994,14 @@ class MacVolumes:
 SCENARIOS = (interrupted, setup_interrupted, comparing, changed_inventory, inventory_recovery, unread, second_mac,
              sample_interrupted, interrupted_check, routine, ssh_keys, new_mac, wrong_passwords, attacked, finding,
              damaged, old_records, restore_choices, capitals, lost_mac, drive_replaced, damaged_records,
-             typed_from_paper, wrong_answers, protected, guide_commands)
+             typed_from_paper, wrong_answers, protected, guide_commands, few_connections, occupied, earlier_version)
+ONLY = {few_connections: HOSTBRR, earlier_version: HETZNER}
 
 
-def attempt(scenario, base, volumes):
+def attempt(scenario, provider, base, volumes):
     began, case, problem = time.time(), None, None
     try:
-        case = Case(base, volumes)
+        case = Case(base, volumes, provider)
         scenario(case)
     except BaseException:
         problem = traceback.format_exc()
@@ -935,13 +1010,14 @@ def attempt(scenario, base, volumes):
             case.close()
     except Exception:
         problem = (problem or "") + traceback.format_exc()
-    return scenario.__name__, problem, time.time() - began
+    return f"{scenario.__name__}/{provider.name}", problem, time.time() - began
 
 
 def main():
     if MAC and os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
         sys.exit("On a Mac this test runs only on GitHub's disposable machines.")
-    chosen = [s for s in SCENARIOS if not sys.argv[1:] or s.__name__ in sys.argv[1:]]
+    chosen = [(s, p) for s in SCENARIOS for p in b.PROVIDERS.values() if s not in ONLY or ONLY[s] is p]
+    chosen = [(s, p) for s, p in chosen if not sys.argv[1:] or {s.__name__, f"{s.__name__}/{p.name}"} & set(sys.argv[1:])]
     failed = 0
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) if sys.version_info >= (3, 10) else \
             tempfile.TemporaryDirectory() as folder:
@@ -949,7 +1025,7 @@ def main():
         volumes = (MacVolumes if MAC else FakeVolumes)(base)
         try:
             with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
-                for done in concurrent.futures.as_completed([pool.submit(attempt, s, base, volumes) for s in chosen]):
+                for done in concurrent.futures.as_completed([pool.submit(attempt, *c, base, volumes) for c in chosen]):
                     name, problem, seconds = done.result()
                     failed += bool(problem)
                     print(f"{'FAIL' if problem else 'PASS'}  {name}  {seconds:.0f} s", flush=True)

@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Encrypted backups of one external Mac drive to a Hetzner Storage Box.
+"""Encrypted backups of one external Mac drive to a Hetzner Storage Box or a HostBrr Storagebox.
 
 Files are encrypted on this Mac twice, by restic and then by rclone, before
 anything is sent. Passwords are asked for each time and never saved.
@@ -24,19 +24,37 @@ import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
 import unicodedata
 import warnings
 
-# Published at https://docs.hetzner.com/storage/storage-box/general/#ssh-host-keys
-PIN = "SHA256:XqONwb1S0zuj5A1CDxpOSuD2hnAArV1A3wKY7Z3sdgM"
-PORT = 23
+FOLDER = "mac-drive"
+# What differs between the two places that can hold the backup. "folder" is where it is, seen from the login.
+PROVIDERS = {
+    "hetzner": SimpleNamespace(
+        name="Hetzner", port=23, host=lambda login: login + ".your-storagebox.de",
+        # Published at https://docs.hetzner.com/storage/storage-box/general/#ssh-host-keys
+        pin="SHA256:XqONwb1S0zuj5A1CDxpOSuD2hnAArV1A3wKY7Z3sdgM",
+        login="u[0-9]+-sub[0-9]+", example="Storage Box sub-account username, like u123456-sub1",
+        # The sub-account sees only its own directory, so that is already the right place. A main login sees it all.
+        folder="", main=True, connections=None, settings={}),
+    "hostbrr": SimpleNamespace(
+        name="HostBrr", port=53211, host=lambda login: "ftpus1.hostypanel.com",
+        # HostBrr doesn't publish it. Its support confirmed this one, and the server showed the same, in December 2026.
+        pin="SHA256:Z3yqLMaoyaRNdqrIthCF+Uf65JTsbDENBrFOjZdF7yA",
+        login="[a-z0-9][a-z0-9_-]{0,31}", example="HostBrr username, like abcd1234",
+        # This login also sees the folders of its control panel.
+        folder=FOLDER + "/", main=False,
+        # HostBrr advises at most 8 connections, blocks an address that opens many, and limits the work for
+        # the disks. Pieces of 64 MB instead of 16 MB mean a quarter of the files.
+        connections=8, settings={"RESTIC_PACK_SIZE": "64"}),
+}
 ROOT = Path.home() / ".boxbackup"
 TOOLS = Path(__file__).resolve().parent / "tools"
 VOLUMES = Path("/Volumes")
 REPO = "rclone:secret:restic"
-# Where Hetzner shows its own read-only snapshots to the main user on port 23.
+# Where Hetzner shows its own read-only snapshots to the main user on port 23. HostBrr has none.
 BOX_SNAPSHOTS = "/home/.zfs/snapshot"
-FOLDER = "mac-drive"
 PARTS = 10
 # macOS sets these itself and may not let a program restore them. They hold no user data.
 PROTECTED = ("com.apple.macl", "com.apple.provenance")
@@ -48,7 +66,7 @@ DAMAGE = "failed to authenticate decrypted block|not an encrypted file|too short
 CHANGED_TARGET = "The drive to restore to changed. Run this again."
 NOT_CURRENT = ("That is not the SHA-256 of this Mac's inventory. Nothing was changed.\n"
                "See 'Inventory does not match' in RECOVERY.md.")
-CHANGED = "Other backups appeared or disappeared at Hetzner meanwhile. To see them: boxbackup list"
+CHANGED = "Other backups appeared or disappeared online meanwhile. To see them: boxbackup list"
 MINIMUM = {"restic": (0, 20, 0), "rclone": (1, 76, 1)}
 # No i, l, o or u, so a handwritten password can't be misread.
 ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"
@@ -124,14 +142,16 @@ def ask_password(name):
 def show_passwords():
     """Use the alternate screen, so nothing stays in Terminal's history."""
     require(sys.stdout.isatty(), "Show passwords only in a private Terminal window.")
+    provider = PROVIDERS[ask_provider()]
     print("\033[?1049h\033[H\033[2J", end="")
     try:
-        print("Seven new passwords. They are shown once and saved nowhere.\n")
+        print("These new passwords are shown once and saved nowhere.\n")
         for name in NAMES:
-            print(" ", new_password(name))
+            if name != "Main" or provider.main:
+                print(" ", new_password(name))
         print("\nCopy each one exactly, as the guide explains.")
         print("They can't open a backup that was made with other passwords.\n")
-        input("When all seven are stored, press Return to erase this screen. ")
+        input("When all of them are on paper, press Return to erase this screen. ")
     finally:
         print("\033[2J\033[?1049l", end="", flush=True)
         clear_clipboard()
@@ -151,12 +171,17 @@ def valid_id(value):
     return isinstance(value, str) and bool(re.fullmatch("[0-9a-f]{64}", value))
 
 
+def provider_of(state):
+    """Records from before there was a choice don't name a provider. They are all from Hetzner."""
+    return PROVIDERS[state.get("provider", "hetzner")]
+
+
 def valid(state):
     """Whether these are records that boxbackup could have written."""
     try:
         rows = state["snapshots"]
         return (state["format"] == 1 and isinstance(rows, list) and isinstance(state["uuid"], str)
-                and bool(re.fullmatch("u[0-9]+-sub[0-9]+", state["login"]))
+                and bool(re.fullmatch(provider_of(state).login, state["login"]))
                 and Path(state["source"]).parent == VOLUMES and Path(state["source"]).name != ".."
                 and (valid_id(state["repository"]) or state["repository"] is None and not rows)
                 and all(valid_id(row["id"]) and row["kind"] in ("drive", "test")
@@ -340,38 +365,43 @@ def check_versions(env):
 def verified_key(scan, pin):
     offered = [line.split() for line in scan.splitlines() if not line.startswith("#")]
     offered = [f[2] for f in offered if len(f) == 3 and f[1] == "ssh-ed25519"]
-    require(offered, "Hetzner did not answer. Check the internet connection and the login name, and that\n"
-                     "SSH Support and External Reachability are on for the Storage Box and sub-account.")
+    require(offered, "The server did not answer. Check the internet connection and the username.\n"
+                     "See 'No answer' in RECOVERY.md.")
     for key in offered:
         found = hashlib.sha256(base64.b64decode(key, validate=True)).digest()
         if "SHA256:" + base64.b64encode(found).decode().rstrip("=") == pin:
             return "ssh-ed25519 " + key
-    raise Stop("DANGER: this server is not the Hetzner server it claims to be. No password was sent.\n"
+    raise Stop("DANGER: this server is not the one it claims to be. No password was sent.\n"
                "Try another network. See 'Server identity' in RECOVERY.md.")
 
 
-def host_name(login):
-    return login + ".your-storagebox.de"
+def ask_provider():
+    typed = input("Where is the backup stored, Hetzner or HostBrr? ").strip().lower()
+    require(typed in PROVIDERS, "Type Hetzner or HostBrr. Nothing was changed.")
+    return typed
 
 
-def ask_login(main=False):
-    kind = ("main username, like u123456", r"u[0-9]+") if main else \
-        ("sub-account username, like u123456-sub1", r"u[0-9]+-sub[0-9]+")
-    login = input(f"Storage Box {kind[0]}: ").strip()
-    require(re.fullmatch(kind[1], login), f"Expected the {kind[0]}.")
+def ask_login(provider):
+    login = input(f"{provider.example}: ").strip()
+    require(re.fullmatch(provider.login, login), f"Expected the {provider.example}.")
     return login
 
 
-def connect(login, login_only=False):
+def ask_main_login():
+    login = input("Storage Box main username, like u123456: ").strip()
+    require(re.fullmatch("u[0-9]+", login), "Expected the main username, like u123456.")
+    return login
+
+
+def connect(provider, login, first="Access", login_only=False):
     """Verify the server, then ask for the passwords, then log in."""
     check_tools()
     env = base_environment()
     check_versions(env)
-    scan = subprocess.run(["/usr/bin/ssh-keyscan", "-T", "15", "-p", str(PORT), "-t", "ed25519",
-                           host_name(login)], env=env, capture_output=True).stdout.decode()
-    key = verified_key(scan, PIN)
+    scan = subprocess.run(["/usr/bin/ssh-keyscan", "-T", "15", "-p", str(provider.port), "-t", "ed25519",
+                           provider.host(login)], env=env, capture_output=True).stdout.decode()
+    key = verified_key(scan, provider.pin)
     print("Server identity verified.")
-    first = "Access" if "-sub" in login else "Main"
     try:
         access, *others = [ask_password(name) for name in ((first,) if login_only else (first, "Crypt", "Salt", "Restic"))]
     finally:
@@ -382,23 +412,25 @@ def connect(login, login_only=False):
 
     # rclone reads these from its environment only. Nothing is written to disk.
     settings = {
-        "HETZNER": dict(type="sftp", host=host_name(login), port=str(PORT), user=login,
+        "STORAGE": dict(type="sftp", host=provider.host(login), port=str(provider.port), user=login,
                         host_keys=key, host_key_algorithms="ssh-ed25519", shell_type="none",
-                        disable_hashcheck="true", **{"pass": obscure(access)}),
+                        disable_hashcheck="true", connections=str(provider.connections or 0),
+                        **{"pass": obscure(access)}),
     }
     if not login_only:
         crypt, salt, _ = others
-        settings["SECRET"] = dict(type="crypt", remote="hetzner:backup", password=obscure(crypt),
+        settings["SECRET"] = dict(type="crypt", remote=f"storage:{provider.folder}backup", password=obscure(crypt),
                                   password2=obscure(salt), filename_encryption="standard",
                                   directory_name_encryption="true", no_data_encryption="false")
     for remote, options in settings.items():
         for option, value in options.items():
             env[f"RCLONE_CONFIG_{remote}_{option.upper()}"] = value
-    box = Box(env, "" if login_only else others[-1])
+    env.update(provider.settings)
+    box = Box(provider, env, "" if login_only else others[-1])
     try:
-        box.top = box.listing("hetzner:")
+        box.top = box.listing("storage:")
     except subprocess.CalledProcessError as error:
-        raise Stop("Hetzner refused the login. Check the username and the "
+        raise Stop("The server refused the login. Check the username and the "
                    f"{first} password.\n" + last_line(error))
     if not login_only and any(item["Name"] == ".ssh" for item in box.top) and box.login_keys() != []:
         print("\nWARNING: this login also accepts SSH keys, which boxbackup never uses. Whoever has such a key can\n"
@@ -411,10 +443,11 @@ def last_line(error):
     return "Details: " + shown(lines[-1][:300]) if lines else ""
 
 
-# The backup at Hetzner ------------------------------------------------------
+# The online backup ----------------------------------------------------------
 
 class Box:
-    def __init__(self, env, password):
+    def __init__(self, provider, env, password):
+        self.provider = provider
         self.env = env
         self.password = password.encode() + b"\n"
         self.top = []
@@ -424,9 +457,10 @@ class Box:
                                "3", *options], self.env))
 
     def command(self, *args):
+        limit = ["-o", f"rclone.connections={self.provider.connections}"] if self.provider.connections else []
         # With --append-only rclone refuses to delete or replace backup data.
         return [tool("restic"), "--repo", REPO, "--password-file", "/dev/stdin",
-                "-o", "rclone.program=" + tool("rclone"),
+                "-o", "rclone.program=" + tool("rclone"), *limit,
                 "-o", "rclone.args=serve restic --stdio --b2-hard-delete --append-only", *args]
 
     def restic(self, *args):
@@ -461,18 +495,25 @@ class Box:
             process.wait()
             raise
         require(not failures or not stop_if_damaged,
-                "Data stored at Hetzner is damaged. See 'Damaged backup' in RECOVERY.md.")
+                "Data in the online backup is damaged. See 'Damaged backup' in RECOVERY.md.")
         return status
 
     def is_empty(self):
-        require(not [i for i in self.top if not i["Name"].startswith(".") and i["Name"] != "backup"],
-                "This sub-account already holds other files. Create a new one with an empty directory.")
-        return not any(item["Name"] == "backup" for item in self.top)
+        """Whether there is no backup yet. The folder for it must hold nothing else."""
+        try:
+            found = self.listing("storage:" + self.provider.folder)
+        except subprocess.CalledProcessError as error:
+            if error.returncode != 3:  # 3 means that there is no such folder.
+                raise
+            found = []
+        require(not [i for i in found if not i["Name"].startswith(".") and i["Name"] != "backup"],
+                "The folder for the backup already holds other files. See 'Other files are in the way' in RECOVERY.md.")
+        return not any(item["Name"] == "backup" for item in found)
 
     def login_keys(self, folder=""):
         """Files with SSH keys that open this login. None means that there is something, but it can't be read."""
         try:
-            found = self.listing(f"hetzner:{folder}.ssh", "-R", "--files-only")
+            found = self.listing(f"storage:{folder}.ssh", "-R", "--files-only")
         except subprocess.CalledProcessError as error:
             return [] if error.returncode == 3 else None  # 3 means that there is no such folder.
         return [f"{folder}.ssh/{item['Path']}" for item in found if not item["Path"].startswith("disabled-")]
@@ -482,11 +523,11 @@ class Box:
         start there again. Move that away, but only if these passwords show that it is nothing else."""
         if self.is_empty():
             return
-        stored = self.listing("hetzner:backup", "-R", "--files-only")
+        place = "storage:" + self.provider.folder
+        stored = self.listing(place + "backup", "-R", "--files-only")
         readable = [item["Path"] for item in self.listing("secret:", "-R", "--files-only")]
         if len(stored) == len(readable) and len(stored) < 2 and all(p.startswith("restic/keys/") for p in readable):
-            run([tool("rclone"), "moveto", "hetzner:backup", "hetzner:.unfinished-" + secrets.token_hex(4)], self.env)
-            self.top = self.listing("hetzner:")
+            run([tool("rclone"), "moveto", place + "backup", place + ".unfinished-" + secrets.token_hex(4)], self.env)
 
     def identity(self):
         try:
@@ -634,20 +675,20 @@ def of_drive(row, source):
 
 
 def compare(state, rows, unproven=()):
-    """Report backups that vanished from, or were added to, Hetzner since this Mac last looked.
+    """Report backups that vanished from, or were added to, the online backup since this Mac last looked.
 
     Records that the person's value doesn't prove are good enough for a warning, but not to accept a backup."""
     known = {item["id"] for item in state["snapshots"]}
     recorded = state["snapshots"] + [item for item in unproven if item["id"] not in known]
     missing = [item for item in recorded if item["id"] not in rows]
     if missing:
-        print("\nWARNING: these backups were made by this Mac but are gone from Hetzner:")
+        print("\nWARNING: these backups were made by this Mac but are gone from the online backup:")
         for item in missing:
             print(f"  {item['time']}  ID {item['id'][:8]}")
         print("See 'Backups are missing' in RECOVERY.md. You can still restore from the others.\n")
     extra = sorted((row for row in rows.values() if row["id"] not in known), key=moment)
     if extra:
-        print("\nHetzner holds backups this Mac has no record of:")
+        print("\nThe online backup holds some that this Mac has no record of:")
         for row in extra:
             print(f"  {moment(row).astimezone():%Y-%m-%d %H:%M}  ID {row['id'][:8]}  {shown(row['paths'][0])}")
         print("That is normal if you made a backup from another Mac, or if one was interrupted at the very end.")
@@ -670,7 +711,7 @@ def entry(row):
 
 
 def open_box(state):
-    box = connect(state["login"])
+    box = connect(provider_of(state), state["login"])
     require(box.identity() == state["repository"], "This is a different backup than the one set up here.")
     return box, box.snapshots()
 
@@ -682,23 +723,25 @@ def start():
     require(not state or not state["snapshots"], "Setup is already complete. Use: boxbackup backup")
     fresh = state is None
     if fresh:
-        login = ask_login()
+        name = ask_provider()
+        login = ask_login(PROVIDERS[name])
         source, uuid = ask_volume("Name of the drive to back up: ")
-        state = dict(format=1, login=login, source=str(source), uuid=uuid, repository=None, snapshots=[])
-    print(f"This sets up a new backup of {shown(state['source'])} in {state['login']}.")
+        state = dict(format=1, provider=name, login=login, source=str(source), uuid=uuid, repository=None, snapshots=[])
+    provider = provider_of(state)
+    print(f"This sets up a new backup of {shown(state['source'])} at {provider.name} in {state['login']}.")
     require(input("Type NEW to continue: ") == "NEW", "Stopped. Nothing was changed.")
-    box = connect(state["login"])
+    box = connect(provider, state["login"])
     if not fresh and not state["repository"]:
         box.set_aside_unfinished()
     if box.is_empty():
-        require(not state["repository"], "What setup created at Hetzner is gone.\n"
+        require(not state["repository"], "What setup created online is gone.\n"
                                          "See 'Start a new backup' in RECOVERY.md.")
         save(state)
         print("Creating the encrypted backup.")
         box.restic("init", "--repository-version", "2")
     else:
-        require(not fresh, "This sub-account already holds a backup. To use it: boxbackup reconnect\n"
-                           "For a new backup, create a new sub-account with an empty directory.")
+        require(not fresh, "This login already holds a backup. To use it: boxbackup reconnect\n"
+                           "For a new one, see 'Start a new backup' in RECOVERY.md.")
     identity = box.identity()
     require(state["repository"] in (None, identity), "This is a different backup than the one setup created.")
     state["repository"] = identity
@@ -713,7 +756,7 @@ def start():
 
 
 def test(box):
-    """Send a random file through the whole process, then look at what Hetzner received."""
+    """Send a random file through the whole process, then look at what the server received."""
     with tempfile.TemporaryDirectory(dir=ROOT) as work:
         source = Path(work).resolve() / "test"
         source.mkdir()
@@ -726,14 +769,15 @@ def test(box):
         require(box.visible("check", "--no-lock", "--read-data") == 0, "The test backup failed its check.")
         target = box.restore(rows[summary["snapshot_id"]], work)
         require((target / sample.name).read_bytes() == sample.read_bytes(), "The restored test file differs.")
-    stored = box.listing("hetzner:backup", "-R", "--files-only")
+    place = f"storage:{box.provider.folder}backup"
+    stored = box.listing(place, "-R", "--files-only")
     names = {part for item in stored for part in item["Path"].split("/")}
     require(stored and not names & {"restic", "config", "data", "index", "keys", "snapshots", "locks"},
-            "File names at Hetzner are not encrypted.")
-    for item in stored:
-        start_of_file = run([tool("rclone"), "cat", "--count", "8", "hetzner:backup/" + item["Path"]], box.env)
-        require(start_of_file == b"RCLONE\0\0", "A file at Hetzner is missing the second encryption layer.")
-    print(f"Both encryption layers confirmed on all {len(stored)} files at Hetzner.")
+            "File names in the online backup are not encrypted.")
+    # One command reads the start of every file, so this needs only a few connections.
+    starts = run([tool("rclone"), "cat", "--count", "8", place], box.env)
+    require(starts == b"RCLONE\0\0" * len(stored), "A stored file is missing the second encryption layer.")
+    print(f"Both encryption layers confirmed on all {len(stored)} stored files.")
 
 
 def backup():
@@ -761,7 +805,7 @@ def backup():
     after = box.snapshots()
     sid, new = summary["snapshot_id"], after.get(summary["snapshot_id"])
     require(new and sid not in rows and of_drive(new, source),
-            "The new backup is not listed at Hetzner as expected. Run backup again.")
+            "The new backup is not listed online as expected. Run backup again.")
     # Record it at once, so that this Mac knows it even if the rest is cut off. It counts as complete
     # only when the note about that is stored with it, which is the last thing to happen.
     state["snapshots"].append(entry(new))
@@ -772,7 +816,7 @@ def backup():
     require(inspect_volume(source) == uuid, "The drive changed. Connect the right one and run backup again.")
     print("Checking the stored backup and downloading a 1 GB sample.")
     require(box.visible("check", "--no-lock", "--read-data-subset=1G") == 0,
-            "The backup at Hetzner failed its check. See 'Damaged backup' in RECOVERY.md.")
+            "The online backup failed its check. See 'Damaged backup' in RECOVERY.md.")
     box.confirm(sid, len(unread))
     final = box.snapshots()
     require(set(final) == set(after), CHANGED)
@@ -872,7 +916,8 @@ def open_any(state):
         compare(state, rows)
         return box, rows
     print("This Mac has no records of a backup. That's fine: the passwords are enough.")
-    box = connect(ask_login())
+    provider = PROVIDERS[ask_provider()]
+    box = connect(provider, ask_login(provider))
     box.identity()
     print("Compare the newest backup below with your written record. If yours is newer, some are missing.")
     return box, box.snapshots()
@@ -957,7 +1002,7 @@ def earlier_parts(path, same):
 
 
 def check(resume=False):
-    """Read everything stored at Hetzner. Only a check that did so in one run is called a full check."""
+    """Read everything stored online. Only a check that did so in one run is called a full check."""
     state = needed_state()
     stay_awake()
     box, rows = open_box(state)
@@ -996,14 +1041,15 @@ def check(resume=False):
         print("\nCHECK FINISHED IN SEVERAL RUNS. Each part was intact on the day shown above or read just now.\n"
               "Parts read earlier were not read again. Before you delete any older copy, run: boxbackup check")
     else:
-        print("\nFULL CHECK COMPLETE. Everything stored at Hetzner was downloaded in this run and is intact.")
+        print("\nFULL CHECK COMPLETE. Everything stored online was downloaded in this run and is intact.")
 
 
 def reconnect():
     require(load() is None, "This Mac already has a backup set up. Use: boxbackup backup")
-    login = ask_login()
+    name = ask_provider()
+    login = ask_login(PROVIDERS[name])
     source, uuid = ask_volume("Name of the drive to back up from now on: ")
-    box = connect(login)
+    box = connect(PROVIDERS[name], login)
     repository, rows = box.identity(), box.snapshots()
     show(rows)
     other = [row["paths"][0] for row in numbered(rows).values() if not of_drive(row, source)]
@@ -1012,22 +1058,23 @@ def reconnect():
     print("Compare the last line with your written record. Its number is lower if any backup is missing.")
     require(input("Type MATCHES if it is the same, or press Return to stop: ") == "MATCHES",
             "Stopped. Nothing was changed. See 'Backups are missing' in RECOVERY.md.")
-    save(dict(format=1, login=login, source=str(source), uuid=uuid, repository=repository,
+    save(dict(format=1, provider=name, login=login, source=str(source), uuid=uuid, repository=repository,
               snapshots=[entry(row) for row in sorted(rows.values(), key=moment)]))
     print("\nRECONNECTED. Next: save the value below, then run boxbackup records")
     show_inventory()
 
 
 def rescue():
-    print("This restores from one of Hetzner's own read-only snapshots, in case the backup itself was\n"
-          "deleted or damaged. It uses the Main password and changes nothing at Hetzner.")
-    state, login = load(), ask_login(main=True)
+    print("This is only for a backup at Hetzner. HostBrr keeps no snapshots.\n"
+          "It restores from one of Hetzner's own read-only snapshots, in case the backup itself was deleted\n"
+          "or damaged. It uses the Main password and changes nothing at Hetzner.")
+    state, login = load(), ask_main_login()
     folder = input(f"Directory of the sub-account, or press Return for {FOLDER}: ").strip() or FOLDER
     require(re.fullmatch(r"[A-Za-z0-9._/-]+", folder) and ".." not in folder.split("/"),
             "That is not a possible directory name.")
-    box = connect(login)
+    box = connect(PROVIDERS["hetzner"], login, first="Main")
     try:
-        names = sorted(i["Name"] for i in box.listing("hetzner:" + BOX_SNAPSHOTS, "--dirs-only"))
+        names = sorted(i["Name"] for i in box.listing("storage:" + BOX_SNAPSHOTS, "--dirs-only"))
     except subprocess.CalledProcessError:
         names = []
     require(names, "Found no Hetzner snapshots. In Hetzner Console open the Storage Box, then Snapshots,\n"
@@ -1037,7 +1084,7 @@ def rescue():
     answer = input("Number of a Hetzner snapshot from before the problem: ").strip()
     require(answer.isdecimal() and 0 < int(answer) <= len(names), "There is no snapshot with that number.")
     place = f"{BOX_SNAPSHOTS}/{names[int(answer) - 1]}/{folder.strip('/')}/backup"
-    box.env["RCLONE_CONFIG_SECRET_REMOTE"] = "hetzner:" + place
+    box.env["RCLONE_CONFIG_SECRET_REMOTE"] = "storage:" + place
     if box.identity() != (state or {}).get("repository") and state:
         print("This is not the backup that this Mac uses now, but an older or different one.")
         require(input("Type OTHER if you want that one, or press Return to stop: ") == "OTHER",
@@ -1057,7 +1104,7 @@ def recover():
     require(valid(state) and state["snapshots"], "That file is not a complete inventory. Use another copy.")
     box, rows = open_box(state)
     require(not any(compare(state, rows)),
-            "This inventory does not match what is at Hetzner. See 'Verified recovery' in RECOVERY.md.")
+            "This inventory does not match the online backup. See 'Verified recovery' in RECOVERY.md.")
     print("Every backup in the inventory is there, and no others.")
     choose_and_restore(box, rows, state)
     if not os.path.lexists(ROOT / "state.json"):
@@ -1085,15 +1132,16 @@ def save_records():
 
 def keys():
     """Find and switch off SSH keys. Changing a password does not lock out someone who has added one."""
-    login = input("Storage Box username, like u123456: ").strip()
-    require(re.fullmatch("u[0-9]+(-sub[0-9]+)?", login), "Expected a Storage Box username.")
-    box = connect(login, login_only=True)
-    # The main login also sees the directories of the sub-accounts, where their keys are.
-    folders = [""] + [item["Name"] + "/" for item in box.top if item["IsDir"] and item["Name"] != ".ssh"]
+    provider, folders = PROVIDERS[ask_provider()], [""]
+    login = ask_main_login() if provider.main else ask_login(provider)
+    box = connect(provider, login, first="Main" if provider.main else "Access", login_only=True)
+    if provider.main:
+        # This login also sees the directories of the sub-accounts, where their keys are.
+        folders += [item["Name"] + "/" for item in box.top if item["IsDir"] and item["Name"] != ".ssh"]
 
     def search():
         found = [box.login_keys(folder) for folder in folders]
-        require(None not in found, "A folder named .ssh can't be read. Ask Hetzner support to remove all SSH keys.")
+        require(None not in found, f"A folder named .ssh can't be read. Ask {provider.name} support to remove all SSH keys.")
         return sum(found, [])
     found = search()
     if found:
@@ -1104,12 +1152,12 @@ def keys():
                 == "DISABLE", "Stopped. Nothing was changed.")
         for path in found:
             folder, _, _ = path.partition(".ssh/")
-            run([tool("rclone"), "moveto", "hetzner:" + path,
-                 f"hetzner:{folder}.ssh/disabled-{secrets.token_hex(4)}"], box.env)
+            run([tool("rclone"), "moveto", "storage:" + path,
+                 f"storage:{folder}.ssh/disabled-{secrets.token_hex(4)}"], box.env)
         require(not search(), "Some SSH keys are still there. Run this again.")
         print("They were renamed, so they no longer work.")
-    print(f"\nNO SSH KEYS. {login} accepts only its password" + ("." if "-sub" in login else
-          ", and so do sub-accounts whose\ndirectory is directly in the Storage Box, such as " + FOLDER + "."))
+    print(f"\nNO SSH KEYS. {login} accepts only its password" + (", and so do sub-accounts whose\n"
+          "directory is directly in the Storage Box, such as " + FOLDER + "." if provider.main else "."))
 
 
 # Comparing two folders ------------------------------------------------------
@@ -1250,19 +1298,19 @@ def compare_folders():
 
 
 COMMANDS = {
-    "passwords": (show_passwords, "make the seven passwords (once, before setup)"),
+    "passwords": (show_passwords, "make the passwords (once, before setup)"),
     "start": (start, "set up a new backup and test it (once)"),
     "backup": (backup, "back up the drive"),
     "records": (save_records, "copy this Mac's inventory of backups to another drive"),
-    "list": (list_backups, "list the backups stored at Hetzner"),
-    "check": (check, "download and check everything stored at Hetzner"),
+    "list": (list_backups, "list the backups stored online"),
+    "check": (check, "download and check everything stored online"),
     "find": (find, "find a file or folder in the backups"),
     "restore": (restore, "restore files, on this or any other Mac"),
     "compare": (compare_folders, "compare every file in two drives or folders"),
     "recover": (recover, "restore with a saved inventory that proves nothing is missing"),
     "reconnect": (reconnect, "continue an existing backup on a new Mac without an inventory"),
-    "rescue": (rescue, "restore from Hetzner's own snapshots after deletion or damage"),
-    "keys": (keys, "find SSH keys that someone added to the Storage Box"),
+    "rescue": (rescue, "only Hetzner: restore from its own snapshots after deletion or damage"),
+    "keys": (keys, "find SSH keys that someone added to the online storage"),
 }
 
 
@@ -1274,7 +1322,8 @@ def require_mac():
 
 def main():
     parser = argparse.ArgumentParser(
-        prog="boxbackup", description="Encrypted backups of an external drive to a Hetzner Storage Box.",
+        prog="boxbackup",
+        description="Encrypted backups of an external drive to a Hetzner Storage Box or a HostBrr Storagebox.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="commands:\n" + "\n".join(f"  {name:<11}{text}" for name, (_, text) in COMMANDS.items()))
     parser.add_argument("command", choices=COMMANDS, metavar="command")

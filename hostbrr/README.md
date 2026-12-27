@@ -1,0 +1,332 @@
+# Backup of an external Mac drive at HostBrr
+
+This is the complete guide for a backup in a HostBrr Storagebox in the United States. It is for Macs with Apple silicon (M1 or later) and macOS 26 or later. For Hetzner, use [the other guide](../hetzner/README.md).
+
+**Already set up?** Never run the setup again for an existing backup. To continue it on another Mac, see [Use a new Mac](RECOVERY.md#use-a-new-mac). To get a newer boxbackup, see [Update the tools](#update-the-tools).
+
+**Lost a file, a drive or your Mac? Go straight to [RECOVERY.md](RECOVERY.md).**
+
+Do the steps in order and finish each one before starting the next. If you see something different from what a step says, stop and look in [When something goes wrong](RECOVERY.md#when-something-goes-wrong).
+
+## How your files are protected
+
+- **Encrypted twice on your Mac.** restic encrypts your files with AES-256. rclone then encrypts the result again with XSalsa20-Poly1305 and a different 256-bit key. The server receives only unreadable data with unreadable names.
+- **Passwords stronger than 256 bits.** boxbackup makes each password from 270 random bits. It refuses anything that doesn't have the exact form of such a password.
+- **Passwords never saved by boxbackup.** It asks for them each time and passes them on in memory only.
+- **The server is checked first.** If it can't prove that it is the right one, no password is sent.
+- **Old backups stay.** boxbackup can't delete or replace backup data. But whoever has your storage password can, and HostBrr keeps no snapshots and can't bring deleted files back. That is why this guide renews your offline copy, `Second Copy`, every month.
+- **An incomplete backup says so.** Whether every file could be read is stored with each backup, so any Mac can see it.
+
+[SECURITY.md](../SECURITY.md) explains the design, its limits and what was tested.
+
+## What you need
+
+- Your Mac and the external drive with your files.
+- An empty external drive, **at least twice as large** as the space your files use. It becomes your offline copy, `Second Copy`. Everything on it will be erased. It needs twice the space because you never delete the old copy before a new one next to it has proven itself.
+- One more empty external drive, only if yours is not APFS (Encrypted) yet. Look in Disk Utility, as in [step 4](#step-4-encrypt-your-drives). Your files move to it, and your old drive stays untouched.
+- A small USB stick for a copy of your backup records. It will be erased.
+- Paper, a pen and four envelopes. A notebook for your backup record.
+- A phone with an authenticator app.
+- Time. At an upload speed of 100 Mbit/s, 1 TB takes about a day. You can interrupt it and continue later.
+
+## Step 1. Secure the Mac
+
+1. Open **System Settings > General > Software Update** and check for updates. Before upgrading to macOS 28, migrate any encrypted Mac OS Extended drives using [step 4](#step-4-encrypt-your-drives) on a compatible Mac. Then install updates. This guide needs macOS 26 or later.
+2. Open **System Settings > Privacy & Security > FileVault**. If it is off, turn it on and choose to create a recovery key instead of using your iCloud account. Write the key on paper. Wait until encryption finishes.
+3. Use a long login password that you use nowhere else. boxbackup can't make this one for you. The Mac's own chip limits how fast anyone can guess it.
+4. Open **System Settings > General > AirDrop & Handoff** (or **AirDrop & Continuity**) and turn off **Allow Handoff between this Mac and your iCloud devices**. Otherwise a copied password is also sent to your other devices.
+5. In the System Settings search field, type `clipboard`. If a clipboard history is on, turn it off. Quit any other app that records the clipboard or the screen.
+
+## Step 2. Install boxbackup
+
+1. Open **Applications > Utilities > Terminal**. In the menu bar choose **Terminal > Secure Keyboard Entry**, so that it has a checkmark. This limits keyboard monitoring. Use a trusted Mac and avoid screen sharing.
+
+   To run a command from this guide, copy it, paste it into Terminal and press Return. Run one at a time. Wait until the line ending in `%` returns before the next one.
+
+2. Install Apple's command line tools. Click **Install**, then **Agree**, and wait for **Done**. If Terminal says they are already installed, carry on.
+
+   ```sh
+   xcode-select --install
+   ```
+
+3. If Downloads already holds a folder or ZIP named `backup-main` or `boxbackup-main`, move it to the Trash. Then open [this repository's main page](https://github.com/polarkodiak/backup) in your browser. Click **Code**, then **Download ZIP**. In Downloads, double-click the ZIP if there is no folder named `backup-main` yet.
+
+4. Go to that folder. If macOS asks whether Terminal may access Downloads, click **Allow**.
+
+   ```sh
+   cd ~/Downloads/backup-main
+   ```
+
+5. Check the installer. The answer must be exactly `install.sh: OK`. If it isn't, stop, delete the folder and the ZIP, and download again. This detects a damaged download. If someone you trust, such as an auditor, gave you the installer's SHA-256 separately, it must also be the same as the one in this command.
+
+   ```sh
+   echo "c01681d06681f34e059e3edc8a898537cd06ce2bc8b2ddced42a5a5888219025  install.sh" | shasum -a 256 -c
+   ```
+
+6. Install. Type your Mac login password when asked. Nothing appears as you type.
+
+   ```sh
+   sh install.sh --save-downloads
+   ```
+
+   Wait for `INSTALLED`. The installer downloads restic and rclone from their publishers and compares each one with a known SHA-256 before using it. It keeps both downloads in a new folder named `offline`, so that you can install again without the internet.
+
+7. Close the Terminal window and open a new one. This must show a list of commands:
+
+   ```sh
+   boxbackup --help
+   ```
+
+## Step 3. Make the passwords
+
+Do this alone, with no screen sharing, and not in view of a camera.
+
+1. Take four sheets of paper. Label two of them **Sheet 1: opens my files** and two of them **Sheet 2: logs in to the storage**.
+2. Run this and type `HostBrr`. It shows six passwords once.
+
+   ```sh
+   boxbackup passwords
+   ```
+
+3. Copy each password by hand onto both copies of its sheet:
+
+   | Sheet | Password | What it does |
+   | --- | --- | --- |
+   | 1 | Crypt | Opens the outer encryption, together with Salt |
+   | 1 | Salt | Opens the outer encryption, together with Crypt |
+   | 1 | Restic | Opens the inner encryption |
+   | 1 | Drive | Unlocks the drive you back up and the USB stick `Records` |
+   | 1 | Copy | Unlocks `Second Copy`, your offline copy |
+   | 2 | Access | Logs in to the Storagebox and its control panel |
+
+   The letters i, l, o and u are never used after the first hyphen. So `0` is always zero and `1` is always one.
+
+4. If you want to paste passwords for everyday backups, also save them in your password manager now, except **Copy**, which you need only once a month. A password manager that syncs is only as strong as its own master password. To stay at 256 bits throughout, use only the paper.
+5. Compare every sheet with the screen once more. Then press Return to erase the screen.
+6. Add the FileVault recovery key from step 1 to both copies of Sheet 1.
+
+**If you lose both copies of Sheet 1 and have no other copy of its passwords, nobody can open your backup.** Not you, not the company that stores it.
+
+## Step 4. Encrypt your drives
+
+**Before you upgrade to macOS 28:** it can't open encrypted drives in the older Mac OS Extended format. It opens that format only when it isn't encrypted ([Apple](https://support.apple.com/en-us/125615)). If yours is encrypted and Mac OS Extended, do this step first.
+
+Open **Disk Utility** and choose **View > Show All Devices**. In the sidebar, click the indented line with the name of the drive that holds your files. Read the format under its name.
+
+### If it says APFS (Encrypted)
+
+1. [Erase the empty drive](#erase-a-drive-and-encrypt-it) and name it `Second Copy`. Use the **Copy** password.
+2. Keep the current password of your own drive for now. You change it in step 8, once other copies of your files exist.
+
+### If it says anything else
+
+Your files are not encrypted, or are in a format boxbackup doesn't accept. Don't erase or convert this drive. Move to a new one:
+
+1. [Erase an empty drive](#erase-a-drive-and-encrypt-it). Give it a simple name, such as `Family Photos`, and use the **Drive** password. It becomes your main drive.
+2. Connect both drives. In Finder, open the old one, show hidden files with **Shift-Command-period**, and press **Command-A**, then **Command-C**. Open the new one and press **Command-V**. Wait until copying finishes.
+3. Compare every file on both drives. This can take hours and changes nothing.
+
+   ```sh
+   boxbackup compare
+   ```
+
+   At `Drive or folder with the originals`, type the old drive's name. At `Drive or folder with the copy`, type the new drive's name.
+
+4. Wait for `SAME`. If it says `DIFFERENT`, see [The copy is different](RECOVERY.md#the-copy-is-different).
+5. Unplug the old drive. Keep it untouched until you have finished step 8.
+
+### Erase a drive and encrypt it
+
+**Erase only a drive that holds nothing you need.** If it holds the only copy, or the only other copy, of any file, stop and use a different drive. This is also true after an attack, a loss or damage.
+
+1. **Unplug every other external drive.** This stops you from erasing the wrong one.
+2. Open the drive in Finder once more and make sure that you need nothing on it.
+3. In Disk Utility choose **View > Show All Devices**. Under **External**, click the top line of the drive, which usually shows its maker. Check that the capacity is right. **Everything on it will be deleted.**
+4. Click **Erase**. Enter a name without any of the characters `/ \ * ? [ ]`.
+5. For **Scheme** choose **GUID Partition Map**. For **Format** choose **APFS (Encrypted)**. If the drive with your files is case-sensitive, choose **APFS (Case-sensitive, Encrypted)** for the new main drive and for `Second Copy`.
+6. Enter the password from Sheet 1 twice, exactly as written, and click **Choose**. For the drive you back up and for `Records`, use **Drive**. For `Second Copy` and any other offline copy, use **Copy**. Leave the hint empty.
+7. Click **Erase**, then **Done**.
+8. Eject the drive, unplug it and connect it again. Unlock it by typing the password from paper. Leave **Remember this password in my keychain** off. If the password is refused, compare both copies of Sheet 1, correct the wrong one and erase the drive again.
+
+## Step 5. Set up the online storage
+
+HostBrr gives money back only within the first 7 days, and not for payments with cryptocurrency. So finish steps 1 to 4 before you order.
+
+1. Open [hostbrr.com/storageboxes.html](https://hostbrr.com/storageboxes.html) and choose:
+   - **Capacity:** at least a third larger than the space your files use now, and more if they grow quickly. You can switch to a larger one at any time.
+   - **Billing cycle:** Monthly. Pay for a year only after step 8 has worked.
+   - **Location: United States.** The page starts with Germany, and boxbackup can't use that server.
+   - Click **Order Now**.
+2. **Domain:** the form needs one, but the backup doesn't use it, and you don't have to own it. Make one up that ends in `.example`, with some digits, such as `drive4821.example`. Don't use your name. Click **Continue**. The summary must show `USA` after the size.
+3. Create an account. Give it a password of at least 44 uniformly random upper- and lowercase letters and digits, made by your password manager. If HostBrr doesn't accept that length, use the longest it accepts. Pay by card or PayPal.
+4. Log in to the [client area](https://my.hostbrr.com/client/login). Click your name at the top right, then **Manage Account**, then the **Authentication** tab. Tick **Enable Two-Factor Authentication** and set up your authenticator app. Write the client area's username on both copies of Sheet 2, and also the secret or recovery code if it shows one.
+5. When HostBrr reports that the Storagebox is ready, open its page in the client area. It shows a hostname, a username and a password. **The hostname must be `ftpus1.hostypanel.com`.** If it is another one, stop: boxbackup doesn't know that server and refuses it. Open a ticket and ask HostBrr to move you to `ftpus1.hostypanel.com` or to give your money back.
+6. Write the Storagebox username on both copies of Sheet 2.
+7. Open the control panel, DirectAdmin, from that page. The address must start with `https://`, and the browser must not show a warning. Log in with the username and password from the page.
+8. Change that password in DirectAdmin, not in the client area, which could store the new one and show it on the page. Click your username at the top right, then **Password**. Enter the password from the page, then **Access** from Sheet 2 twice, exactly as written. If it offers to change several passwords, such as those for FTP and the database, choose all of them. Save. If you can't find something in DirectAdmin, type its name in the search field at the top.
+9. Log out of DirectAdmin and log in again. Type the username and **Access** from the other copy of Sheet 2. If that works, both copies are right.
+
+Use this Storagebox for nothing else. Install no app such as Nextcloud and put no website on it: a flaw in one of them could let someone delete your backup. Add no SSH keys and no FTP accounts, and never use it over FTP, which can send the password without encryption.
+
+## Step 6. Connect and test
+
+1. Connect the drive with your files and unlock it.
+2. Run this once:
+
+   ```sh
+   boxbackup start
+   ```
+
+3. Answer its questions:
+
+   | It asks | You type |
+   | --- | --- |
+   | Where is the backup stored | `HostBrr` |
+   | HostBrr username | The Storagebox username from Sheet 2 |
+   | Name of the drive to back up | Its name exactly as in Finder |
+   | Type NEW to continue | `NEW` |
+   | Access, Crypt, Salt and Restic password | **Type them from the first copy of your sheets. Don't paste.** |
+
+   Nothing appears while you type a password. Capitals, spaces and hyphens don't matter here. Typing from paper proves that your handwriting works. Two extra characters in each password reveal almost every mistake at once. The rest show up when the login or the test fails.
+
+   If a password is refused, or the server refuses the login, compare both copies of the sheet and correct the wrong one. If neither works, press **Control-C** and run `boxbackup passwords` again. Copy only the password you need from the new set and cross out the old one. For Access, also set the new one in DirectAdmin, as in step 5. Then run `boxbackup start` again. This is safe now, because nothing is backed up yet. After three refused logins in a row, wait an hour, because HostBrr can block your internet address for a while.
+
+4. Wait for `SETUP COMPLETE`. boxbackup has now encrypted a test file, uploaded it, downloaded it, decrypted it and compared it. It has also confirmed both encryption layers on every stored file. Your own files are not backed up yet. [Save your inventory](#save-your-inventory) now.
+
+### Save your inventory
+
+The inventory is this Mac's list of your backups. Its value, a long number called `Inventory SHA-256`, proves later that nobody changed the list. A saved copy proves that no backup is missing, even if this Mac is lost. Neither holds a password, but the list names your storage login and your drive, so don't publish it.
+
+The first time only, [erase the USB stick and encrypt it](#erase-a-drive-and-encrypt-it). Name it `Records` and use the **Drive** password. If the drive you back up still has an older password, that's fine.
+
+Do this whenever boxbackup shows a line starting with `Inventory SHA-256`:
+
+1. Save the 64 characters with today's date in your password manager, or by hand on paper. Not only on this Mac. Keep the older values too.
+2. Connect and unlock `Records`. Then run:
+
+   ```sh
+   boxbackup records
+   ```
+
+3. Enter the value **from where you saved it**, not from the Terminal window. This proves that you saved it correctly. Type `Records` as the drive.
+4. Wait for `INVENTORY SAVED`. Eject the stick and keep it unplugged.
+
+To use the copy, see [Verified recovery](RECOVERY.md#verified-recovery).
+
+## Step 7. Make the first backup
+
+1. Quit every app that uses the drive, such as Photos. A file that changes during the backup may be saved half old and half new. Connect the Mac to power and keep the lid open.
+2. Start the backup. At `The last Inventory SHA-256 you saved`, enter the value from step 6. If macOS asks whether Terminal may access files on a removable volume, click **Allow**.
+
+   ```sh
+   boxbackup backup
+   ```
+
+3. Wait for `BACKUP COMPLETE`. Copy the line below it, starting with `Backup 1`, into your paper record. Then [save your inventory](#save-your-inventory). If the backup is interrupted, run the same command again. It continues where it stopped.
+4. Download and check everything that is now stored:
+
+   ```sh
+   boxbackup check
+   ```
+
+5. Wait for `FULL CHECK COMPLETE`. If the check is interrupted, you can read only the missing parts with the command below. It ends with `CHECK FINISHED IN SEVERAL RUNS`, which is good enough here.
+
+   ```sh
+   boxbackup check --continue
+   ```
+
+## Step 8. Prove that you can restore
+
+A backup counts only once you have restored it. Until the end of this step, don't erase or change any drive that holds your files.
+
+1. Get `Second Copy` ready:
+   - **If your drive was already APFS (Encrypted)**, you made `Second Copy` in step 4.
+   - **If you moved your files to a new drive in step 4**, keep the old drive unplugged and untouched. [Erase the other empty drive](#erase-a-drive-and-encrypt-it), name it `Second Copy` and use the **Copy** password.
+2. Connect and unlock `Second Copy`. Restore everything:
+
+   ```sh
+   boxbackup restore
+   ```
+
+   - Type the passwords from the **second** copy of your sheets.
+   - Press Return for the newest backup and Return again for everything.
+   - Type `Second Copy` as the drive to restore to.
+
+3. Wait for `RESTORE COMPLETE`. The last line shows the new folder, for example `/Volumes/Second Copy/Restored-ab12cd34`.
+4. Eject `Second Copy`, connect it again and unlock it. Also connect the drive you back up. Then compare every file:
+
+   ```sh
+   boxbackup compare
+   ```
+
+   - For the originals, type the name of the drive you back up.
+   - For the copy, type `Second Copy/` and the folder's name, for example `Second Copy/Restored-ab12cd34`.
+
+5. Wait for `SAME`. If it says `DIFFERENT`, see [The copy is different](RECOVERY.md#the-copy-is-different). Then open some files of every kind in the new folder, and a photo library if you have one.
+6. If your own drive was already encrypted before you started, give it the new password now. In Disk Utility, click its name and choose **File > Change Password**. Enter the old password, then **Drive** from Sheet 1, exactly as written. Eject the drive, connect it again and unlock it from paper. If that fails, your files are safe on `Second Copy` and in the online backup.
+7. Check that nobody can log in without your password. Type `HostBrr`, the username and **Access**, and wait for `NO SSH KEYS`.
+
+   ```sh
+   boxbackup keys
+   ```
+
+8. In Finder, copy the `backup-main` folder from Downloads to `Second Copy`, including its `offline` folder, so that you can install boxbackup even without GitHub. A Mac that has never had Apple's command line tools still needs the internet once to get them. Then eject and unplug `Second Copy`. It is now your offline copy. Keep it in another building if you can.
+9. Put each sheet in its own envelope and hide or lock them away:
+   - Keep the two copies of each sheet in two different buildings.
+   - Keep Sheet 1 and Sheet 2 apart.
+   - **Never keep Sheet 1 with a drive.** It unlocks the drives, so whoever finds both can read your files.
+   - Add a printout of [RECOVERY.md](RECOVERY.md) to each copy of Sheet 2.
+10. If you moved your files to a new drive in step 4, the old drive still holds them. Unless it was encrypted, anyone who finds it can read them. Lock it away as an extra copy. Erasing it later doesn't reliably remove every trace, so never sell it or give it away.
+
+You are done.
+
+## Step 9. Keep it working
+
+| When | Do this |
+| --- | --- |
+| After important changes, and at least once a week | Connect the drive, quit apps that use it and run `boxbackup backup`. Enter the last inventory value you saved. Copy the `Backup` line into your record and [save your inventory](#save-your-inventory). |
+| Every month | [Update the tools](#update-the-tools). [Renew the offline copy](#renew-the-offline-copy). In DirectAdmin, check that less than 75% of the space is used. |
+| Every three months | Run `boxbackup check` and wait for `FULL CHECK COMPLETE`. |
+
+**Don't skip the monthly copy.** If someone deletes the online backup, `Second Copy` and your drive are all you have. Whatever is newer than `Second Copy` then exists only on the drive.
+
+Weekly matters too. boxbackup warns you if a backup has disappeared, but only when you run it.
+
+A check and a full restore each download everything. HostBrr includes five times the size of your Storagebox per month, which is enough for both.
+
+Back up from one Mac at a time. If a backup has disappeared or anything looks wrong, delete nothing, neither online nor copies, and go to [RECOVERY.md](RECOVERY.md).
+
+### Renew the offline copy
+
+The old copy stays until the new one has proven itself. Never delete it first, even if space is short.
+
+1. Run `boxbackup backup` and wait for `BACKUP COMPLETE`.
+2. Connect and unlock `Second Copy`. If it has too little space for another full copy, stop. Use a larger empty drive, or an additional one, [erased and encrypted](#erase-a-drive-and-encrypt-it) with the **Copy** password.
+3. Restore everything and compare it, as in points 2 to 5 of [step 8](#step-8-prove-that-you-can-restore). You need `RESTORE COMPLETE` and then `SAME`.
+4. Open several files of every kind in the new folder, old ones and new ones. `SAME` means that the copy matches your drive. It can't tell whether the files on your drive are still good.
+5. Only now delete the oldest `Restored-…` folder, and only if you need the space. If it holds older versions that you may still need, first run `boxbackup check` and wait for `FULL CHECK COMPLETE`. That proves that the online backup is intact.
+6. Eject and unplug the drive.
+
+### Update the tools
+
+Before a macOS upgrade, read the note at the start of [step 4](#step-4-encrypt-your-drives). Then update restic and rclone. Run these one at a time. Both programs verify the publisher's signature before they replace themselves.
+
+```sh
+sudo /Library/BoxBackup/tools/restic self-update
+```
+
+```sh
+sudo /Library/BoxBackup/tools/rclone selfupdate
+```
+
+```sh
+boxbackup list
+```
+
+To update boxbackup itself, repeat [step 2](#step-2-install-boxbackup) with a new download. That also puts back the restic and rclone versions listed in the installer, so run the commands above afterwards. Your records and your backup stay as they are. Don't run `boxbackup start` again.
+
+### What is not backed up
+
+- Top-level folders that macOS manages: `.Spotlight-V100`, `.Trashes`, `.fseventsd`, `.TemporaryItems` and `.DocumentRevisions-V100`.
+- Creation dates, the Finder's Locked setting and access control lists. File contents, folders, modification dates and Finder tags are kept.
+- Files on other drives, and files that exist only in iCloud or another cloud service.

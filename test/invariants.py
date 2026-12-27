@@ -90,7 +90,7 @@ class Records(unittest.TestCase):
     def test_notes(self):
         """Only an exact note counts, and of two different ones the worse counts."""
         def listed(*tags):
-            box = b.Box({}, "")
+            box = b.Box(b.PROVIDERS["hetzner"], {}, "")
             notes = [dict(row(5), id=f"{i:064x}", tags=t) for i, t in enumerate(tags)]
             with patch.object(b.Box, "restic", return_value=json.dumps([row(1)] + notes)):
                 return box.snapshots()[A["id"]]["unread"]
@@ -123,14 +123,14 @@ class Connection(unittest.TestCase):
                  patch.object(b, "verified_key", return_value="k"), patch.object(b.subprocess, "run", return_value=Mock(stdout=b"")), \
                  patch.object(b, "ask_password", side_effect=["access", ending]), \
                  patch.object(b, "clear_clipboard") as clear, quiet(), self.assertRaises(BaseException):
-                b.connect("u1-sub1")
+                b.connect(b.PROVIDERS["hetzner"], "u1-sub1")
             clear.assert_called_once()
 
     def test_unreadable_keys(self):
         """A folder that hides SSH keys is not mistaken for one without any."""
         for status, expected in ((3, []), (1, None)):
             with patch.object(b.Box, "listing", side_effect=subprocess.CalledProcessError(status, ["rclone"])):
-                self.assertEqual(b.Box({}, "").login_keys(), expected)
+                self.assertEqual(b.Box(b.PROVIDERS["hetzner"], {}, "").login_keys(), expected)
 
     def test_access_lists(self):
         info = Mock(st_uid=0, st_mode=0o100755)

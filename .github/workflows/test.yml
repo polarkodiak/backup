@@ -12,7 +12,7 @@ concurrency:
 jobs:
   mac:
     runs-on: macos-26
-    timeout-minutes: 35
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -23,9 +23,11 @@ jobs:
           /usr/bin/python3 test/invariants.py
       - name: Install as the guide says
         run: |
-          sum=$(sed -n 's/^ *echo "\([0-9a-f]\{64\}\)  install\.sh" | shasum -a 256 -c$/\1/p' README.md)
-          test "${#sum}" -eq 64
-          echo "$sum  install.sh" | shasum -a 256 -c
+          for guide in hetzner hostbrr; do
+            sum=$(sed -n 's/^ *echo "\([0-9a-f]\{64\}\)  install\.sh" | shasum -a 256 -c$/\1/p' "$guide/README.md")
+            test "${#sum}" -eq 64
+            echo "$sum  install.sh" | shasum -a 256 -c
+          done
           sh install.sh --save-downloads
       - name: Test the installed program, drives and updates
         env:

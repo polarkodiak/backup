@@ -1,4 +1,5 @@
-"""Shared by the tests: a local SFTP server, and boxbackup pointed at it instead of Hetzner."""
+"""Shared by the tests: a local SFTP server, and boxbackup pointed at it instead of Hetzner or HostBrr."""
+import contextlib
 import importlib.machinery
 import importlib.util
 import os
@@ -9,6 +10,7 @@ import select
 import socket
 import subprocess
 import sys
+import threading
 import time
 
 sys.dont_write_bytecode = True
@@ -27,7 +29,7 @@ def free_port():
 
 
 class Server:
-    """rclone's SFTP server, holding the sub-account's directory like a Storage Box would."""
+    """rclone's SFTP server, holding what a login sees: a sub-account's directory, or a home folder at HostBrr."""
 
     def __init__(self, work, user, password, root, extra_env=None):
         self.port, self.root = free_port(), root
@@ -105,6 +107,46 @@ def digest_shown(seen):
     """The last inventory value on the screen, which is the one to save."""
     values = re.findall(r"Inventory SHA-256: ([0-9a-f]{64})", seen)
     return values[-1] if values else None
+
+
+class Relay:
+    """Passes connections on to a server and counts them, because HostBrr allows only a few."""
+
+    def __init__(self, port):
+        self.target, self.open, self.peak, self.total = port, 0, 0, 0
+        self.lock = threading.Lock()
+        self.listener = socket.create_server(("127.0.0.1", 0), backlog=50)
+        self.port = self.listener.getsockname()[1]
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            try:
+                client, _ = self.listener.accept()
+            except OSError:
+                return
+            threading.Thread(target=self.serve, args=(client,), daemon=True).start()
+
+    def serve(self, client):
+        with self.lock:
+            self.open, self.total = self.open + 1, self.total + 1
+            self.peak = max(self.peak, self.open)
+        with client, socket.create_connection(("127.0.0.1", self.target)) as server:
+            back = threading.Thread(target=self.copy, args=(server, client), daemon=True)
+            back.start()
+            self.copy(client, server)
+            back.join()
+        with self.lock:
+            self.open -= 1
+
+    @staticmethod
+    def copy(one, two):
+        with contextlib.suppress(OSError):
+            while data := one.recv(1 << 16):
+                two.sendall(data)
+        for side in (one, two):
+            with contextlib.suppress(OSError):
+                side.shutdown(socket.SHUT_RDWR)
 
 
 def passwords():

@@ -56,6 +56,7 @@ def ordinary_use():
         seen = terminal.finish()
         assert terminal.status == 1 and "has no backup set up" in seen, seen
         terminal = Terminal([str(PLACE / "boxbackup"), "passwords"], env)
+        terminal.answer("or HostBrr? ", "Hetzner")
         terminal.expect("press Return to erase")
         os.write(terminal.fd, b"\n")
         seen = terminal.finish()
@@ -134,8 +135,9 @@ def foreign_drive():
 def updates():
     """Start from old versions and run the update commands. The guide must print exactly these."""
     commands = [f"sudo {PLACE}/tools/restic self-update", f"sudo {PLACE}/tools/rclone selfupdate"]
-    guide = (Path(__file__).resolve().parents[1] / "README.md").read_text()
-    assert [line.strip() for line in guide.splitlines() if line.strip().startswith("sudo /Library")] == commands
+    for folder in b.PROVIDERS:
+        guide = (Path(__file__).resolve().parents[1] / folder / "README.md").read_text()
+        assert [line.strip() for line in guide.splitlines() if line.strip().startswith("sudo /Library")] == commands
     with tempfile.TemporaryDirectory() as work:
         shell("curl -fsSL https://github.com/restic/restic/releases/download/v0.19.0/restic_0.19.0_darwin_arm64.bz2"
               " | bunzip2 > restic && curl -fsSLO https://downloads.rclone.org/v1.70.0/rclone-v1.70.0-osx-arm64.zip"

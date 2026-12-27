@@ -11,13 +11,13 @@ config = json.loads(os.environ["BOXBACKUP_TEST"])
 real_connect = b.connect
 
 
-def connect(login, **options):
-    b.PORT, b.PIN = config["servers"][login]
-    return real_connect(login, **options)
+def connect(provider, login, **options):
+    provider.port, provider.pin = config["servers"][login]
+    provider.host = lambda login: "127.0.0.1"
+    return real_connect(provider, login, **options)
 
 
 b.connect = connect
-b.host_name = lambda login: "127.0.0.1"
 b.TOOLS = TOOLS
 b.PARTS = config.get("parts", 3)
 if config.get("filevault") is not None:

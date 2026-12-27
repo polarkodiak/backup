@@ -6,30 +6,32 @@
 | --- | --- |
 | Inner encryption | restic: AES-256 in counter mode with Poly1305-AES authentication. The key is random and is itself encrypted with a key derived from the Restic password by scrypt. |
 | Outer encryption | rclone crypt: XSalsa20-Poly1305 for contents and AES-256 (EME) for names, with keys derived from the Crypt and Salt passwords by scrypt. |
-| Transport | SFTP over SSH on port 23. The server's ED25519 key must match the [value Hetzner publishes](https://docs.hetzner.com/storage/storage-box/general/#ssh-host-keys) before boxbackup asks for a password. |
+| Transport | SFTP over SSH, on port 23 at Hetzner and 53211 at HostBrr. The server's ED25519 key must match the value built into boxbackup before it asks for a password. For Hetzner that is the [value Hetzner publishes](https://docs.hetzner.com/storage/storage-box/general/#ssh-host-keys). HostBrr doesn't publish one. Its support confirmed the value used here, and the server itself showed the same one, in December 2026. |
 | Passwords | 54 random characters from an alphabet of 32, which is 270 bits. Two more characters depend on the others and catch 1023 of 1024 typing mistakes. The rest fail at the login or the decryption. boxbackup refuses anything without this exact form, but it can't tell whether someone made such a text by hand. |
 | Passwords in use | Passed to restic through a pipe and to rclone through its environment. Never written to disk or put in a command line. A program running as you, or as administrator, could still read them while boxbackup runs. The clipboard is cleared when the prompts end, also after Control-C. boxbackup can't clear a history that another app keeps. |
 | Programs | Exact versions with a known SHA-256, checked against the publishers' signatures when they were added here. They are stored where only an administrator can change them, and boxbackup refuses to connect if the owner, permissions or access control lists no longer ensure that. |
-| Deletion | boxbackup runs rclone in append-only mode, so restic can't delete or replace backup data. That protects against mistakes, not against someone with the Access password: the login itself can delete files. Hetzner's snapshots are read-only for every Storage Box login. |
+| Deletion | boxbackup runs rclone in append-only mode, so restic can't delete or replace backup data. That protects against mistakes, not against someone with the Access password: the login itself can delete files. Hetzner's snapshots are read-only for every Storage Box login. HostBrr has no snapshots, so there the offline copy has to do this job. |
 | Completeness | After each backup, boxbackup checks it with a 1 GB sample and then stores a note with it, encrypted like the rest: how many items could not be read. A backup without that note counts as not confirmed. Only a backup confirmed as complete is offered as the default to restore. |
-| Detection | Each Mac keeps a list of its backups. Every backup starts by asking for the SHA-256 of that list, so a changed list is refused, and stops if a backup has disappeared from Hetzner. It asks about any it doesn't know. |
+| Detection | Each Mac keeps a list of its backups. Every backup starts by asking for the SHA-256 of that list, so a changed list is refused, and stops if a backup has disappeared online. It asks about any it doesn't know. |
 | Checks | `boxbackup check` reads everything in one run. `--continue` finishes an interrupted check, but says so, because parts read earlier can have changed since. The sample after a backup is chosen at random from everything stored. It doesn't cover every new file. |
 
-To read a file from Hetzner, an attacker needs Crypt, Salt **and** Restic, plus the encrypted data. To read a file from a drive, an attacker needs that drive and its one password, Drive or Copy. All five are on Sheet 1 and none is on Sheet 2.
+To read a file from the online backup, an attacker needs Crypt, Salt **and** Restic, plus the encrypted data. To read a file from a drive, an attacker needs that drive and its one password, Drive or Copy. All five are on Sheet 1 and none is on Sheet 2.
 
 ## Who can do what
 
-| Someone has | Read your files | Delete the current backup | Delete Hetzner's snapshots |
-| --- | --- | --- | --- |
-| Hetzner, or a copy of the Storage Box | No | Yes | Yes |
-| The Access or Main password | No | Yes | No |
-| Your Hetzner account with its second factor | No | Yes | Yes |
-| Sheet 1 only | No, needs the data or a drive too | No | No |
-| Sheet 1 and one of your drives | **Yes** | No | No |
-| Sheet 2 only, or Sheet 2 and one of your drives | No | Yes | No |
-| Both sheets | Yes | Yes | No |
-| One of your drives, without Sheet 1 | No | No | No |
-| Control of your unlocked Mac while you use boxbackup | Yes | Yes | No |
+| Someone has | Read your files | Delete the online backup | Leave nothing online at Hetzner | Leave nothing online at HostBrr |
+| --- | --- | --- | --- | --- |
+| Control of the provider's systems | No | Yes | Yes | Yes |
+| The Access password, or Main at Hetzner | No | Yes | No, snapshots remain | **Yes** |
+| Your account at the provider with its second factor | No | Yes | Yes | Yes |
+| Sheet 1 only | No, needs the data or a drive too | No | No | No |
+| Sheet 1 and one of your drives | **Yes** | No | No | No |
+| Sheet 2 only, or Sheet 2 and one of your drives | No | Yes | No, snapshots remain | **Yes** |
+| Both sheets | Yes | Yes | No, snapshots remain | **Yes** |
+| One of your drives, without Sheet 1 | No | No | No | No |
+| Control of your unlocked Mac while you use boxbackup | Yes | Yes | No, snapshots remain | **Yes** |
+
+Nobody in this table can delete `Second Copy` while it is unplugged and locked away. At HostBrr it is the only copy that someone with your storage password can't delete, so its age decides how much you could lose together with the drive.
 
 This is why the guide keeps Sheet 1 away from the drives and from Sheet 2, and keeps one copy of your files unplugged. `Second Copy` has its own password, so knowing the one you type every week doesn't open it.
 
@@ -37,11 +39,11 @@ This is why the guide keeps Sheet 1 away from the drives and from Sheet 2, and k
 
 No backup is perfectly secure. This one can't protect against:
 
-- **Malware on your Mac.** It can read the files on a connected drive and watch you type passwords. Encryption can't help there. The unplugged copy and Hetzner's snapshots still protect you against losing files.
+- **Malware on your Mac.** It can read the files on a connected drive and watch you type passwords. Encryption can't help there. The unplugged copy, and at Hetzner the snapshots, still protect you against losing files.
 - **Losing both copies of Sheet 1** without another copy of its passwords. There is no reset.
-- **Hetzner losing or deleting everything.** You then have the drive and `Second Copy`.
-- **What Hetzner can see.** Your account, IP address, upload times, the total size, and the number and size of the encrypted pieces. Not names or contents.
-- **Passwords that boxbackup doesn't make.** Your Mac login, the FileVault recovery key, your Hetzner account and your password manager follow their own rules and can be weaker than 256 bits. On a Mac with Apple silicon, the chip limits password guesses.
+- **The provider losing or deleting everything.** You then have the drive and `Second Copy`. Hetzner and HostBrr each keep a Storage Box or Storagebox on one server with RAID, not in several places.
+- **What the provider can see.** Your account, IP address, upload times, the total size, and the number and size of the encrypted pieces. Not names or contents.
+- **Passwords that boxbackup doesn't make.** Your Mac login, the FileVault recovery key, your account at the provider and your password manager follow their own rules and can be weaker than 256 bits. On a Mac with Apple silicon, the chip limits password guesses.
 - **Mistakes in restic, rclone or macOS.** Both tools run on the same Mac. A compromised executable can expose data or credentials despite double encryption.
 
 ## What you have to trust
@@ -49,12 +51,14 @@ No backup is perfectly secure. This one can't protect against:
 - **This repository.** The SHA-256 in the guide and the program come from the same place. That detects a damaged or mixed-up download, but not someone who controls the GitHub account and changes both. The way out is a value from somewhere else: an auditor or anyone else who has read the program can tell you the SHA-256 of the `install.sh` they reviewed. Protect the GitHub account with two-factor authentication, and keep the verified copy from step 8. There is no separate signature, because a key held by the same person would add little.
 - **The publishers of restic and rclone.** The installer accepts only the exact files whose SHA-256 is listed here. After that, their own update commands accept newer versions with the publisher's signature. boxbackup then checks who can change the programs and that they are not too old, not their SHA-256.
 - **Your saved inventory.** It proves that no backup was removed or added since you saved it. It can't detect that both the file and its value were replaced with older ones, so keep them in different places. `boxbackup reconnect` relies on your paper record of the newest backup only. Its number would be lower if any earlier backup were missing.
-- **The account at Hetzner.** Whoever controls it can delete everything there, including snapshots. `boxbackup keys` finds SSH keys in the main directory and directly inside it, not deeper.
+- **The account at the provider.** Whoever controls it can delete everything there, including Hetzner's snapshots. At Hetzner, `boxbackup keys` finds SSH keys in the main directory and directly inside it, not deeper. At HostBrr it finds those of your one login. The Access password also opens HostBrr's control panel, where someone could add login keys, FTP accounts and scheduled programs. The recovery page says where to look.
 
 ## What was tested
 
-[`test/scenarios.py`](test/scenarios.py) runs the real program through a terminal, as a person would. It covers setup, backups, restores, a lost Mac, a second Mac, a replaced drive, saved and altered inventories, incomplete and unconfirmed backups, SSH keys added by someone else, the comparison of two drives, crashes and dropped connections, wrong and mistyped passwords, a false server, deleted and damaged data, and recovery from read-only snapshots. [`test/docs.py`](test/docs.py) checks this documentation against the program. Both pass on Linux with the real restic and rclone and the same Python version that Apple ships.
+[`test/scenarios.py`](test/scenarios.py) runs the real program through a terminal, as a person would. It covers setup, backups, restores, a lost Mac, a second Mac, a replaced drive, saved and altered inventories, incomplete and unconfirmed backups, SSH keys added by someone else, the comparison of two drives, crashes and dropped connections, wrong and mistyped passwords, a false server, deleted and damaged data, and recovery from read-only snapshots. Every scenario that applies to both providers runs once for each. For HostBrr, a test counts the connections: never more than 9 at a time, because one can still be closing while the next opens. HostBrr's support advises up to 8 and against 10. The part for HostBrr was also run by hand against a real OpenSSH server with an ordinary user account. [`test/docs.py`](test/docs.py) checks the documentation against the program, and that the two guides say the same wherever they should. Both pass on Linux with the real restic and rclone and the same Python version that Apple ships.
 
 [The workflow](.github/workflows/test.yml) runs all of this on a Mac with Apple silicon at GitHub, with the real installer, encrypted virtual drives and tool updates. See the [latest results](https://github.com/polarkodiak/backup/actions/workflows/test.yml).
 
-**Not tested here:** a real Hetzner Storage Box, a physical drive and your own Mac. The rehearsals in [step 8](README.md#step-8-prove-that-you-can-restore) test exactly those. Do them before you rely on this backup.
+**Not tested here:** a real Hetzner Storage Box, a real HostBrr Storagebox, a physical drive and your own Mac. Step 8 of the guide for [Hetzner](hetzner/README.md#step-8-prove-that-you-can-restore) or [HostBrr](hostbrr/README.md#step-8-prove-that-you-can-restore) tests exactly those. Do it before you rely on this backup.
+
+**Not known about HostBrr:** the exact limits for connections, disk use and the number of files, which its support describes only in general, and whether the menus of its control panel are named as in the guide. boxbackup stores larger pieces there, so that a backup needs about a quarter of the files.
