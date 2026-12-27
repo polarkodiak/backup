@@ -705,7 +705,7 @@ def of_drive(row, source):
             and "drive" in (row.get("tags") or []))
 
 
-def compare(state, rows, unproven=()):
+def compare(state, rows, unproven=(), place="the online backup"):
     """Report backups that vanished from, or were added to, the online backup since this Mac last looked.
 
     Records that the person's value doesn't prove are good enough for a warning, but not to accept a backup."""
@@ -713,13 +713,13 @@ def compare(state, rows, unproven=()):
     recorded = state["snapshots"] + [item for item in unproven if item["id"] not in known]
     missing = [item for item in recorded if item["id"] not in rows]
     if missing:
-        print("\nWARNING: these backups were made by this Mac but are gone from the online backup:")
+        print(f"\nWARNING: these backups were made by this Mac but are missing from {place}:")
         for item in missing:
             print(f"  {item['time']}  ID {item['id'][:8]}")
         print("See 'Backups are missing' in RECOVERY.md. You can still restore from the others.\n")
     extra = sorted((row for row in rows.values() if row["id"] not in known), key=moment)
     if extra:
-        print("\nThe online backup holds some that this Mac has no record of:")
+        print(f"\n{place[0].upper() + place[1:]} holds some that this Mac has no record of:")
         for row in extra:
             print(f"  {moment(row).astimezone():%Y-%m-%d %H:%M}  ID {row['id'][:8]}  {shown(row['paths'][0])}")
         print("That is normal if you made a backup from another Mac, or if one was interrupted at the very end.")
@@ -748,16 +748,33 @@ def noted_later(item, row):
     return item["status_id"] is None and row["status_id"] is not None
 
 
+def note_problems(lost, state, rows):
+    """Say which notes about a backup's completeness are not the ones in the records, or outlived their backup."""
+    found = []
+    if lost:
+        found.append(f"{len(lost)} backup(s) are gone, although the notes about them are still there.")
+    for item in state["snapshots"] if state and state["format"] > 1 else ():
+        row = rows.get(item["id"])
+        if row and not noted_later(item, row) \
+                and (row["status_id"], row["unread"]) != (item["status_id"], item["unread"]):
+            found.append(f"The note about whether the backup of {item['time']} is complete was changed or deleted.")
+    return found
+
+
 def same_status(box, state, rows):
     """Stop if a note about a backup's completeness is not the one in the records, or outlived its backup."""
-    require(not box.lost, f"{len(box.lost)} backup(s) are gone, although the notes about them are still there.\n"
-                          "See 'Backups are missing' in RECOVERY.md.")
-    for item in state["snapshots"] if state["format"] > 1 else ():
-        row = rows.get(item["id"])
-        require(not row or noted_later(item, row)
-                or (row["status_id"], row["unread"]) == (item["status_id"], item["unread"]),
-                f"The note about whether the backup of {item['time']} is complete was changed or deleted.\n"
-                "See 'Backups are missing' in RECOVERY.md.")
+    for problem in note_problems(box.lost, state, rows):
+        raise Stop(problem + "\nSee 'Backups are missing' in RECOVERY.md.")
+
+
+def gaps(box, state, rows, **place):
+    """Warn if backups or the notes about them are gone or changed. Restoring stays possible, but then the newest
+    backup that is left may not be the newest there was, so the person has to choose."""
+    missing = compare(state, rows, **place)[0] if state else []
+    problems = note_problems(set(box.lost) - {item["id"] for item in missing}, state, rows)
+    for problem in problems:
+        print(f"\nWARNING: {problem}\nSee 'Backups are missing' in RECOVERY.md.")
+    return bool(missing or problems)
 
 
 def same_history(box, state, rows):
@@ -960,7 +977,7 @@ def find():
     # and accented letters can be stored in two ways.
     pattern = re.sub(r"([?\[\]\\])", r"\\\1", pattern).replace(" ", "?")
     patterns = {unicodedata.normalize(form, pattern) for form in ("NFC", "NFD")}
-    box, rows = open_any(state)
+    box, rows, _ = open_any(state)
     backups = numbered(rows)
     numbers = {row["id"]: number for number, row in backups.items()}
     places = {}
@@ -983,33 +1000,38 @@ def relative(path, row):
 
 
 def open_any(state):
-    """Open the backup with or without this Mac's own records."""
+    """Open the backup with or without this Mac's own records, and say whether anything is missing."""
     if state and state["snapshots"]:
         box, rows = open_box(state)
-        compare(state, rows)
-        return box, rows
+        return box, rows, gaps(box, state, rows)
     print("This Mac has no records of a backup. That's fine: the passwords are enough.")
     provider = PROVIDERS[ask_provider()]
     box = connect(provider, ask_login(provider))
     box.identity()
+    rows = box.snapshots()
     print("Compare the newest backup below with your written record. If yours is newer, some are missing.")
-    return box, box.snapshots()
+    return box, rows, gaps(box, None, rows)
 
 
 def restore():
     state = load()
-    box, rows = open_any(state)
-    choose_and_restore(box, rows, state)
+    box, rows, incomplete = open_any(state)
+    choose_and_restore(box, rows, state, incomplete)
 
 
-def choose_and_restore(box, rows, state):
+def choose_and_restore(box, rows, state, incomplete=False):
+    """incomplete says that backups are missing or were changed. Then none of them is offered as the newest."""
     backups = show(rows)
     newest = max(backups)
-    if backups[newest]["unread"] == 0:
+    if incomplete:
+        print("\nWARNING: backups are missing or were changed, so your last backup may not be in this list.\n"
+              "Compare date and ID with your written record. The numbers can differ from it now.")
+    if backups[newest]["unread"] == 0 and not incomplete:
         answer = input(f"Backup number, or press Return for {newest}, the newest: ").strip() or str(newest)
     else:
         complete = [number for number, row in backups.items() if row["unread"] == 0]
-        print("\nWARNING: the newest backup is not known to be complete, so files may be missing from it.")
+        if backups[newest]["unread"] != 0:
+            print("\nWARNING: the newest backup is not known to be complete, so files may be missing from it.")
         print(f"The newest complete one is {max(complete)}." if complete else "None of these is known to be complete.")
         answer = input("Type the backup number you want: ").strip()
     require(answer.isdecimal() and int(answer) in backups, "There is no backup with that number.")
@@ -1043,11 +1065,15 @@ def choose_and_restore(box, rows, state):
     require(not uuid or inspect_volume(parent) == uuid, CHANGED_TARGET)
     target = box.restore(row, parent, inside)
     require(not uuid or inspect_volume(parent) == uuid, CHANGED_TARGET)
-    if row["unread"] == 0:
+    if row["unread"] == 0 and not incomplete:
         print("\nRESTORE COMPLETE. Every restored file was compared with the backup.")
     else:
-        print(f"\nRESTORED, BUT FILES MAY BE MISSING. That backup is marked {completeness(row)}. Everything in it was\n"
-              "restored and compared. See 'Incomplete backups' in RECOVERY.md.")
+        print("\nRESTORED, BUT FILES MAY BE MISSING. Every restored file was compared with the backup.")
+    if row["unread"] != 0:
+        print(f"That backup is marked {completeness(row)}. See 'Incomplete backups' in RECOVERY.md.")
+    if incomplete:
+        print("Your last backup may be another one that is gone. See 'Backups are missing' in RECOVERY.md.")
+    print(f"Restored from: {record(int(answer), row)}")
     print(f"Your files are in {shown(target)}")
 
 
@@ -1130,7 +1156,7 @@ def check(resume=False, data_only=False):
               "were never saved. See 'Incomplete backups' in RECOVERY.md.")
     if resume:
         print("\nCHECK FINISHED IN SEVERAL RUNS. Each part was intact on the day shown above or read just now.\n"
-              "Parts read earlier were not read again. Before you delete any older copy, run: rrbackup check")
+              "Parts read earlier were not read again. To read everything in one run, use: rrbackup check")
     else:
         print("\nFULL CHECK COMPLETE. Everything stored online was downloaded in this run and was intact when it\n"
               "was read, and no backup in this Mac's records is missing.")
@@ -1178,11 +1204,16 @@ def rescue():
     require(answer.isdecimal() and 0 < int(answer) <= len(names), "There is no snapshot with that number.")
     place = f"{BOX_SNAPSHOTS}/{names[int(answer) - 1]}/{folder.strip('/')}/backup"
     box.env["RCLONE_CONFIG_SECRET_REMOTE"] = "storage:" + place
-    if box.identity() != (state or {}).get("repository") and state:
+    same = box.identity() == (state or {}).get("repository")
+    if state and not same:
         print("This is not the backup that this Mac uses now, but an older or different one.")
         require(input("Type OTHER if you want that one, or press Return to stop: ") == "OTHER",
                 "Stopped. Nothing was changed.")
-    choose_and_restore(box, box.snapshots(), state)
+    rows = box.snapshots()
+    incomplete = gaps(box, state if same else None, rows, place="this Hetzner snapshot")
+    if incomplete:
+        print("That is normal if you made those backups after this Hetzner snapshot. If you didn't, try another one.")
+    choose_and_restore(box, rows, state, incomplete)
 
 
 def recover():

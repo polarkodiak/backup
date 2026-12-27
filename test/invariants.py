@@ -124,11 +124,29 @@ class Records(unittest.TestCase):
             with patch("builtins.input", return_value=""), quiet(), self.assertRaises(b.Stop):
                 b.choose_and_restore(Mock(), rows(A, dict(B, unread=unread)), None)
 
+    def test_missing_backups(self):
+        """Anything missing or changed is noticed when restoring, with and without records, but only once."""
+        full = dict(format=2, snapshots=[b.entry(A), b.entry(B)])
+        for state, lost, online, warnings in (
+                (full, (), (A, B), 0), (full, (), (A, B, C), 0), (None, (), (A,), 0),
+                (full, (), (A,), 1), (full, {B["id"]}, (A,), 1), (full, {C["id"]}, (A, B), 1), (None, {B["id"]}, (A,), 1),
+                (full, (), (dict(A, status_id=None, unread=None), B), 1), (full, (), (A, dict(B, unread=1)), 1),
+                (dict(full, snapshots=[b.entry(dict(A, status_id=None, unread=None)), b.entry(B)]), (), (A, B), 0)):
+            with self.subTest(lost=lost, online=[(x["id"][0], x["unread"]) for x in online]), quiet() as out:
+                self.assertEqual(b.gaps(Mock(lost=set(lost)), state, rows(*online)), bool(warnings))
+                self.assertEqual(out.getvalue().count("WARNING"), warnings)
+
+    def test_no_default_if_incomplete(self):
+        for incomplete, accepted in ((False, True), (True, False)):
+            with patch("builtins.input", side_effect=["", EOFError]), quiet() as out:
+                self.assertRaises(EOFError if accepted else b.Stop, b.choose_and_restore, Mock(), rows(A, B), None, incomplete)
+            self.assertEqual("backups are missing or were changed" in out.getvalue(), incomplete)
+
     def test_gaps(self):
         box = Mock()
         box.restic.return_value = json.dumps([dict(snapshot=r["id"], matches=[dict(path="/Volumes/Test/x")])
                                               for r in (A, C)])
-        with patch.object(b, "open_any", return_value=(box, rows(A, B, C))), patch.object(b, "load"), \
+        with patch.object(b, "open_any", return_value=(box, rows(A, B, C), False)), patch.object(b, "load"), \
              patch("builtins.input", return_value="x"), quiet() as out:
             b.find()
         self.assertIn("backups 1, 3", out.getvalue())

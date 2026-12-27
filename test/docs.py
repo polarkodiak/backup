@@ -2,6 +2,7 @@
 import hashlib
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 
@@ -114,10 +115,22 @@ def check_provider(folder, provider, pages):
         assert f"`{name}`" in guide, f"{folder}/README.md does not mention {name}"
 
 
+def check_installer_step(pages):
+    """The command for a value from outside GitHub accepts only the right one."""
+    good = digest("install.sh")
+    wrong = good[:-1] + ("0" if good[-1] != "0" else "1")
+    for folder in b.PROVIDERS:
+        command, = [body for _, body in blocks(pages[f"{folder}/README.md"]) if "outside GitHub" in body]
+        for value, fine in ((good, True), (f"  {good} ", True), (good.upper(), True), (wrong, False), (good[:-1], False), ("", False)):
+            done = subprocess.run(["zsh", "-f"], input=f"cd {shlex.quote(str(ROOT))}\n{command}".encode() + value.encode() + b"\n",
+                                  capture_output=True)
+            assert (done.stdout == b"install.sh: OK\n" and not done.returncode) == fine, (folder, value, done)
+
+
 def main():
     set_value("install.sh", r"(?m)(^SUM_RRBACKUP=)\S+()$")
     for folder in b.PROVIDERS:
-        set_value(f"{folder}/README.md", r'(echo ")\S+(  install\.sh")')
+        set_value(f"{folder}/README.md", r'(echo ")[0-9a-f]{64}(  install\.sh")')
     pages = {str(path.relative_to(ROOT)): path.read_text() for path in sorted(ROOT.rglob("*.md"))}
     assert len(pages) == 6, sorted(pages)
     for name, text in pages.items():
@@ -125,6 +138,7 @@ def main():
     for folder, provider in b.PROVIDERS.items():
         check_provider(folder, provider, pages)
     compare_guides()
+    check_installer_step(pages)
     print("PASS documentation: links, commands, messages, SHA-256 values, server identities and both guides")
 
 

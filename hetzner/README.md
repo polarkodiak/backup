@@ -57,10 +57,18 @@ Do the steps in order and finish each one before starting the next. If you see s
    cd ~/Downloads/backup-main
    ```
 
-5. Check the installer. The answer must be exactly `install.sh: OK`. If it isn't, stop, delete the folder and the ZIP, and download again. This detects a damaged download. If someone you trust, such as an auditor, gave you the installer's SHA-256 separately, it must also be the same as the one in this command.
+5. Check the installer with a SHA-256 that **doesn't come from GitHub**. Someone who takes over the GitHub account could change the program and this page together. Get the value from whoever reviewed the program or gave it to you, for example by phone or message. Every version has its own. Run this, enter the value and press Return:
 
    ```sh
-   echo "31371bf89a498189bf9ef2771f8b419f7f87b2b325a8acbae150b159c1554608  install.sh" | shasum -a 256 -c
+   read -r "SUM?SHA-256 from outside GitHub: "; echo "$SUM  install.sh" | shasum -a 256 -c
+   ```
+
+   The answer must be exactly `install.sh: OK`. If it isn't, stop and install nothing. Delete the folder and the ZIP, and ask whoever gave you the value.
+
+   If nobody can give you a value, the one on this page detects only a damaged download. You then trust the GitHub account alone:
+
+   ```sh
+   echo "f40c946e4a51eb508cec8bce77a5afe775071a5a613881c7f5443292334766c8  install.sh" | shasum -a 256 -c
    ```
 
 6. Install. Type your Mac login password when asked. Nothing appears as you type.
@@ -304,25 +312,14 @@ Back up from one Mac at a time. If a backup has disappeared or anything looks wr
 
 ### Renew the offline copy
 
-The old copy stays until the new one has proven itself. Never delete it first, even if space is short.
+The older copies stay. Never delete one to make space for a new one.
 
 1. Run `rrbackup backup` and wait for `BACKUP COMPLETE`.
 2. Run `rrbackup check`, enter the last inventory value you saved and wait for `FULL CHECK COMPLETE`. `CHECK FINISHED IN SEVERAL RUNS` is not enough here, because parts read earlier may have changed since.
 3. Connect and unlock `Second Copy`. If it has too little space for another full copy, stop. Use a larger empty drive, or an additional one, [erased and encrypted](#erase-a-drive-and-encrypt-it) with the **Copy** password.
 4. Restore everything and compare it, as in points 2 to 5 of [step 8](#step-8-prove-that-you-can-restore). You need `RESTORE COMPLETE` and then `SAME`.
 5. Open several files of every kind in the new folder, old ones and new ones. `SAME` means that the copy matches your drive. It can't tell whether the files on your drive are still good.
-6. Keep the older `Restored-…` folders. They hold older versions of your files, and files that you have deleted since. Otherwise those are only at Hetzner, and nothing brings them back if Hetzner loses them. When the drive is full, use an additional one, [erased and encrypted](#erase-a-drive-and-encrypt-it) with the **Copy** password.
-
-   If you must delete an older folder anyway, first list what exists only there:
-
-   ```sh
-   rrbackup compare
-   ```
-
-   - For the originals, type the older folder, for example `Second Copy/Restored-ab12cd34`. For the copy, type the new one in the same way.
-   - `DIFFERENT` is normal here. The full list is in the file that it names.
-   - `missing in the copy` means that the new folder doesn't have this file or folder at the same place. `different contents` means that the older folder has another version of the file.
-   - Copy everything on the list that you may still need to a new folder on an encrypted drive that you keep unplugged. Open the files there. Only then delete the older folder.
+6. Keep every older `Restored-…` folder. They hold older versions of your files, and files that you have deleted since. When the drive is full, use an additional one, [erased and encrypted](#erase-a-drive-and-encrypt-it) with the **Copy** password. If you delete an older folder, what existed only there is then only at Hetzner, and nothing brings it back if Hetzner loses it. No step in this guide can tell you whether you still need it.
 
    A file that you made and deleted again between two offline copies is in neither of them. It is only at Hetzner. If that matters to you, renew the offline copy more often.
 7. Eject and unplug the drive.
@@ -343,7 +340,7 @@ sudo /Library/RRBackup/tools/rclone selfupdate
 rrbackup list
 ```
 
-To update rrbackup itself, repeat [step 2](#step-2-install-rrbackup) with a new download. If an auditor gives you the SHA-256 of the installer, ask for the one of the new version. Afterwards, copy the new `backup-main` folder to `Second Copy`, as in point 8 of [step 8](#step-8-prove-that-you-can-restore). The update also puts back the restic and rclone versions listed in the installer, so run the commands above afterwards. Your records and your backup stay as they are. Don't run `rrbackup start` again.
+To update rrbackup itself, repeat [step 2](#step-2-install-rrbackup) with a new download. It needs the SHA-256 of the new version from outside GitHub. Afterwards, copy the new `backup-main` folder to `Second Copy`, as in point 8 of [step 8](#step-8-prove-that-you-can-restore). The update also puts back the restic and rclone versions listed in the installer, so run the commands above afterwards. Your records and your backup stay as they are. Don't run `rrbackup start` again.
 
 ### What is not backed up
 

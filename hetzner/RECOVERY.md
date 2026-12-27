@@ -32,10 +32,12 @@ A restore always goes into a new folder. It never changes existing files or the 
 
 3. Answer its questions:
    - **Where is the backup stored** and **username:** it asks this only on a Mac without records of the backup. Both are on Sheet 2.
-   - **Backup number:** one from before the problem. Press Return for the newest. If the newest one isn't marked `complete`, see [Incomplete backups](#incomplete-backups).
+   - **Backup number:** one from before the problem. Press Return for the newest. If the newest one isn't marked `complete`, see [Incomplete backups](#incomplete-backups). After a warning that backups are missing, Return doesn't work. Compare date and ID with your paper record and type a number.
    - **Path:** exactly as `rrbackup find` shows it, for example `/Trips/Day One.jpg`. For a whole folder, `/Trips`. Press Return for everything.
    - **Drive to restore to:** its name as in Finder, or `THIS MAC` for the Mac's own disk.
-4. Wait for `RESTORE COMPLETE`. The last line shows the folder with your files. Open them before you delete anything else.
+4. Wait for `RESTORE COMPLETE`. The last two lines show which backup it was and the folder with your files. Compare date and ID with your paper record. Open the files before you delete anything else.
+
+   `RESTORED, BUT FILES MAY BE MISSING` means that the files are intact, but there may be others or newer ones. The lines below it say why.
 
 ## Replace the drive
 
@@ -51,7 +53,7 @@ If the old drive was stolen, someone who also finds the Drive password can read 
 You need Sheet 1 and Sheet 2. Nothing from the old Mac is needed, but a saved inventory also proves that no backup is missing.
 
 1. If the old Mac was stolen, do the first part of [Lock someone out](#lock-someone-out) now, from your phone.
-2. Do [step 1](README.md#step-1-secure-the-mac) and [step 2](README.md#step-2-install-rrbackup) of the guide. Don't make new passwords yet and **don't run `rrbackup start`**. If you can't reach GitHub, use the copy of the `backup-main` folder on `Second Copy`.
+2. Do [step 1](README.md#step-1-secure-the-mac) and [step 2](README.md#step-2-install-rrbackup) of the guide. Don't make new passwords yet and **don't run `rrbackup start`**. Instead of downloading it again, you can copy the `backup-main` folder from `Second Copy` to Downloads. You checked that one when you made it, so skip points 3 and 5 of step 2.
 3. If the old Mac was stolen, do the rest of [Lock someone out](#lock-someone-out).
 4. Choose one:
    - **With a saved inventory (best):** follow [Verified recovery](#verified-recovery). It restores your files, and `ADOPT` at the end continues the backup on this Mac.
@@ -100,8 +102,8 @@ Hetzner's snapshots are read-only copies of the whole Storage Box. Nobody can ch
    - **Passwords:** Main, Crypt, Salt and Restic.
    - **Hetzner snapshot:** the newest one from before the problem.
    - **Type OTHER:** only if you are opening an older Storage Box on purpose.
-   - The rest is the same as in [Restore files](#restore-files).
-4. Wait for `RESTORE COMPLETE` and open some files.
+   - The rest is the same as in [Restore files](#restore-files). If it warns that backups are missing, they are newer than this snapshot, or were already gone when it was made. If your paper record has a newer backup, try the snapshots from before and after this one too.
+4. Wait for `RESTORE COMPLETE`, or for `RESTORED` after such a warning. Compare date and ID with your paper record, and open some files.
 5. Then [start a new backup](#start-a-new-backup). Keep the old Storage Box until the new backup has passed step 8 of the guide.
 
 ## Lock someone out
@@ -192,7 +194,9 @@ First run the same command again, unless the message says `DANGER` or that backu
 | `is complete was changed or deleted` or `although the notes about them are still there` | See [Backups are missing](#backups-are-missing). |
 | `Stopped because of these backups` or `Some of these are not backups of your drive` | See [Unknown backups](#unknown-backups). |
 | `These backups were made from` | The drive needs the same name as before. In Finder, rename it, eject it and connect it again. |
-| `the newest backup is not known to be complete`, `NOT CONFIRMED` or `FILES MAY BE MISSING` | See [Incomplete backups](#incomplete-backups). |
+| `the newest backup is not known to be complete` or `NOT CONFIRMED` | See [Incomplete backups](#incomplete-backups). |
+| `these backups were made by this Mac but are missing from` or `backups are missing or were changed` | See [Backups are missing](#backups-are-missing). |
+| `FILES MAY BE MISSING` | See the section that the lines below it name. |
 | `Could not confirm the backup` | The files are stored, but the note that the backup is complete is not. Run `rrbackup backup` again. |
 | `The stored data changed during the check` | Another Mac was making a backup, or something else changed the online storage. Wait until no other Mac is backing up and run the check again. If it happens again without another Mac, [lock someone out](#lock-someone-out). |
 | `There is no recent interrupted check` | Run `rrbackup check` without `--continue`. |

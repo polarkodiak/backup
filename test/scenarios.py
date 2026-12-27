@@ -441,7 +441,7 @@ def old_records(c):
     b.run([str(TOOLS / "rclone"), "deletefile", "secret:restic/snapshots/" + gone], c.box().env)
     c.settle()
     c.saved[c.home] = value
-    c.backup(status=1, has=("from before the last backup", "gone from the online backup", gone[:8]))
+    c.backup(status=1, has=("from before the last backup", "missing from the online backup", gone[:8]))
 
 
 def interrupted(c):
@@ -548,7 +548,8 @@ def unread(c):
     assert (c.restored(seen) / "Trips/locked.txt").read_text() == "secret"
     c.run("reconnect", *c.login, ("from now on: ", c.source.name), *c.secrets(), ("to stop: ", "MATCHES"),
           has="INCOMPLETE, 1 unread")
-    c.run("restore", *c.secrets(), ("number you want: ", ""), status=1, has="not known to be complete")
+    c.run("restore", *c.secrets(), ("number you want: ", ""), status=1, has="not known to be complete",
+          lacks="missing or were changed")
     # If the note stored with a backup is deleted, the backup doesn't count as complete either, and the Macs notice.
     box = c.box()
     for row in json.loads(box.restic("snapshots", "--json", "--no-lock", "--tag", "status")):
@@ -563,7 +564,7 @@ def unread(c):
               has=("complete was changed or deleted", "Backups are missing"), lacks=("no record of", "COMPLETE."))
     assert c.records.read_bytes() == before
     c.run("restore", *c.secrets(), ("number you want: ", "1"), ("for everything: ", "/Trips"), ("own disk: ", c.spare.name),
-          has="FILES MAY BE MISSING")
+          has=("complete was changed or deleted", "backups are missing or were changed", "FILES MAY BE MISSING", "marked NOT CONFIRMED"))
 
 
 def ssh_keys(c):
@@ -683,7 +684,7 @@ def comparing(c):
     shutil.move(c.source / "Trips/._not a companion", c.work / "aside")
     c.run("compare", ("the originals: ", target), ("the copy: ", c.source.name), has="SAME. ", lacks="only in the copy")
     shutil.move(c.work / "aside", c.source / "Trips/._not a companion")
-    # Two offline copies on one drive. The guide uses this to show what exists only in the older one.
+    # Two offline copies on one drive.
     older, newer = c.spare / "Restored-older", c.spare / "Restored-newer"
     for folder in (older, newer):
         (folder / "Trips").mkdir(parents=True)
@@ -743,16 +744,27 @@ def attacked(c):
     b.run([str(TOOLS / "rclone"), "deletefile", "secret:restic/snapshots/" + gone], box.env)
     c.settle()
     before = c.records.read_bytes()
-    c.backup(status=1, has=("gone from the online backup", gone[:8], "Stopped before changing anything"))
+    c.backup(status=1, has=("missing from the online backup", gone[:8], "Stopped before changing anything"))
     assert c.records.read_bytes() == before
-    c.run("list", *c.secrets(), has=("gone from the online backup", "Backup 1 "))
+    c.run("list", *c.secrets(), has=("missing from the online backup", "Backup 1 "))
     c.run("check", *c.secrets(), status=1, has="backups are missing", lacks="Part 1")
-    c.run("check --data-only", *c.secrets(), has=("gone from the online backup", "DATA CHECKED"), lacks="FULL CHECK")
-    seen = c.run("restore", *c.secrets(), NEWEST, ("for everything: ", "/Trips"), ("own disk: ", c.spare.name),
-                 has=("gone from the online backup", "RESTORE COMPLETE"))
-    same(c.source / "Trips", c.restored(seen) / "Trips")
+    c.run("check --data-only", *c.secrets(), has=("missing from the online backup", "DATA CHECKED"), lacks="FULL CHECK")
+    # An older backup is not offered as the newest one, and the result says which one it is.
+    left = c.state()["snapshots"][-2]["id"][:8]
+    rest = ("for everything: ", "/Trips"), ("own disk: ", c.spare.name)
+
+    def restored(*login, warning):
+        c.run("restore", *login, *c.secrets(), ("number you want: ", ""), status=1,
+              has=(warning, "backups are missing or were changed", "The newest complete one is 1.", "no backup with that number"),
+              lacks="press Return for 1")
+        seen = c.run("restore", *login, *c.secrets(), ("number you want: ", "1"), *rest, lacks="RESTORE COMPLETE",
+                     has=(warning, "RESTORED, BUT FILES MAY BE MISSING", "may be another one that is gone", "Restored from: Backup 1 "))
+        assert f"ID {left}" in seen.split("Restored from: ")[1].splitlines()[0]
+        same(c.source / "Trips", c.restored(seen) / "Trips")
+    restored(warning="missing from the online backup")
     # A new Mac has no records. The note about the deleted backup still gives it away.
     c.forget_mac()
+    restored(*c.login, warning="1 backup(s) are gone, although the notes about them are still there")
     c.run("reconnect", *c.login, ("from now on: ", c.source.name), *c.secrets(), status=1,
           has=("1 backup(s) are gone", "Backups are missing"))
     assert not c.records.exists()
@@ -804,7 +816,10 @@ def damaged(c):
     before = sorted(str(p) for p in c.store.rglob("*"))
     steps = (("u123456: ", MAIN), ("mac-drive: ", ""), *c.secrets("Main"), ("the problem: ", "1"), NEWEST, ALL,
              ("own disk: ", c.spare.name))
-    seen = c.run("rescue", *steps, has=("2026-12-24T03-00-00", "RESTORE COMPLETE"))
+    # The last backup was made after that snapshot. This Mac knows it and says so.
+    c.run("rescue", *steps[:7], ("number you want: ", ""), status=1, has="missing from this Hetzner snapshot")
+    seen = c.run("rescue", *steps[:7], ("number you want: ", "1"), *steps[8:], lacks="RESTORE COMPLETE",
+                 has=("2026-12-24T03-00-00", "That is normal if", "FILES MAY BE MISSING", "Restored from: Backup 1 "))
     # That snapshot was taken before this file existed.
     (c.source / "later.bin").unlink()
     same(c.source, c.restored(seen))
