@@ -28,3 +28,5 @@ If you are not sure, choose Hetzner. Its snapshots protect the online backup eve
 | [`backup.py`](backup.py) | The program, the same one for both providers |
 | [`install.sh`](install.sh) | The installer. It accepts only files with a known SHA-256 |
 | [`test`](test) | The tests, which run for both providers |
+
+In December 2026 this repository briefly held an offline edition, which backs up only to a second drive at home. It is kept [in the history](https://github.com/polarkodiak/backup/tree/29ea20ada9b54302bc1331641e66d8e82d6c5a68).

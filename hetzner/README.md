@@ -60,7 +60,7 @@ Do the steps in order and finish each one before starting the next. If you see s
 5. Check the installer. The answer must be exactly `install.sh: OK`. If it isn't, stop, delete the folder and the ZIP, and download again. This detects a damaged download. If someone you trust, such as an auditor, gave you the installer's SHA-256 separately, it must also be the same as the one in this command.
 
    ```sh
-   echo "c01681d06681f34e059e3edc8a898537cd06ce2bc8b2ddced42a5a5888219025  install.sh" | shasum -a 256 -c
+   echo "d7780f8db97f356663dc4de7b5aeb2cfc291bddb8caf8448b5a030e7ca9b7854  install.sh" | shasum -a 256 -c
    ```
 
 6. Install. Type your Mac login password when asked. Nothing appears as you type.
@@ -225,7 +225,7 @@ To use the copy, see [Verified recovery](RECOVERY.md#verified-recovery).
    ```
 
 3. Wait for `BACKUP COMPLETE`. Copy the line below it, starting with `Backup 1`, into your paper record. Then [save your inventory](#save-your-inventory). If the backup is interrupted, run the same command again. It continues where it stopped.
-4. Download and check everything that is now stored:
+4. Download and check everything that is now stored. At `The last Inventory SHA-256 you saved`, enter the value you saved in point 3. It proves that no backup is missing.
 
    ```sh
    boxbackup check
@@ -260,13 +260,13 @@ A backup counts only once you have restored it. Until the end of this step, don'
 4. Eject `Second Copy`, connect it again and unlock it. Also connect the drive you back up. Then compare every file:
 
    ```sh
-   boxbackup compare
+   boxbackup compare --offline
    ```
 
    - For the originals, type the name of the drive you back up.
    - For the copy, type `Second Copy/` and the folder's name, for example `Second Copy/Restored-ab12cd34`.
 
-5. Wait for `SAME`. If it says `DIFFERENT`, see [The copy is different](RECOVERY.md#the-copy-is-different). Then open some files of every kind in the new folder, and a photo library if you have one.
+5. Wait for `SAME`. The line above it confirms that the copy is on a different physical drive and that both drives are encrypted. If it says `DIFFERENT`, see [The copy is different](RECOVERY.md#the-copy-is-different). If it stops before comparing, see [Not an offline copy](RECOVERY.md#not-an-offline-copy). Then open some files of every kind in the new folder, and a photo library if you have one.
 6. If your own drive was already encrypted before you started, give it the new password now. In Disk Utility, click its name and choose **File > Change Password**. Enter the old password, then **Drive** from Sheet 1, exactly as written. Eject the drive, connect it again and unlock it from paper. If that fails, your files are safe on `Second Copy` and at Hetzner.
 7. Wait until the next day. In Hetzner Console under **Snapshots**, check that an automatic snapshot exists. Then rehearse the worst case, in which someone deleted the backup. This is only practice, so leave automatic snapshots on.
 
@@ -307,7 +307,7 @@ Back up from one Mac at a time. If a backup has disappeared or anything looks wr
 The old copy stays until the new one has proven itself. Never delete it first, even if space is short.
 
 1. Run `boxbackup backup` and wait for `BACKUP COMPLETE`.
-2. Run `boxbackup check` and wait for `FULL CHECK COMPLETE`. `CHECK FINISHED IN SEVERAL RUNS` is not enough here, because parts read earlier may have changed since.
+2. Run `boxbackup check`, enter the last inventory value you saved and wait for `FULL CHECK COMPLETE`. `CHECK FINISHED IN SEVERAL RUNS` is not enough here, because parts read earlier may have changed since.
 3. Connect and unlock `Second Copy`. If it has too little space for another full copy, stop. Use a larger empty drive, or an additional one, [erased and encrypted](#erase-a-drive-and-encrypt-it) with the **Copy** password.
 4. Restore everything and compare it, as in points 2 to 5 of [step 8](#step-8-prove-that-you-can-restore). You need `RESTORE COMPLETE` and then `SAME`.
 5. Open several files of every kind in the new folder, old ones and new ones. `SAME` means that the copy matches your drive. It can't tell whether the files on your drive are still good.

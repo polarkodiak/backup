@@ -4,6 +4,7 @@ import io
 import json
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -14,7 +15,7 @@ from fixture import b
 
 def row(i, **changes):
     return dict(dict(id=str(i)*64, paths=["/Volumes/Test"], tags=["drive"], hostname="boxbackup", unread=0,
-                     time=f"2026-01-0{i}T10:00:00Z"), **changes)
+                     status_id=str(i + 5)*64, time=f"2026-01-0{i}T10:00:00Z"), **changes)
 
 
 A, B, C = map(row, (1, 2, 3))
@@ -29,10 +30,11 @@ def quiet():
 
 
 class Backup(unittest.TestCase):
-    def attempt(self, listings, new=B, count=1, checked=0):
+    def attempt(self, listings, new=B, count=1, checked=0, lost=()):
         """Run a backup against made-up answers. Returns what it printed, recorded and confirmed."""
-        state = dict(source="/Volumes/Test", uuid="drive", snapshots=[b.entry(A)])
-        box = Mock()
+        state = dict(format=2, source="/Volumes/Test", uuid="drive", snapshots=[b.entry(A)])
+        box = Mock(lost=lost)
+        box.confirm.return_value = B["status_id"]
         box.backup.return_value = (dict(snapshot_id=new["id"], total_files_processed=count, files_new=1, files_changed=0,
                                         total_bytes_processed=1, data_added=1), {})
         box.snapshots.side_effect = [rows(*group) for group in listings]
@@ -60,8 +62,13 @@ class Backup(unittest.TestCase):
             self.assertEqual(self.attempt(listings, count=count, checked=checked), (True, [A["id"], B["id"]], False))
 
     def test_odd_at_the_end(self):
-        for last in ([B], [A, B, C], [A, dict(B, unread=None)], [A, dict(B, unread=2)]):
+        for last in ([B], [A, B, C], [A, dict(B, unread=None)], [A, dict(B, unread=2)], [A, dict(B, status_id="e"*64)],
+                     [dict(A, unread=None, status_id=None), B], [dict(A, status_id="e"*64), B]):
             self.assertEqual(self.attempt([[A, B], last])[:2], (True, [A["id"], B["id"]]))
+
+    def test_lost(self):
+        """A note whose backup is gone stops the next backup before anything is stored."""
+        self.assertEqual(self.attempt([], lost={C["id"]}), (True, [A["id"]], False))
 
     def test_someone_elses(self):
         for change in (dict(paths=["/Volumes/Other"]), dict(hostname="other"), dict(tags=["test"]), dict(tags=None)):
@@ -88,17 +95,29 @@ class Records(unittest.TestCase):
         self.assertEqual([x["id"][0] for x in b.numbered(rows(early, late)).values()], ["2", "1"])
 
     def test_notes(self):
-        """Only an exact note counts, and of two different ones the worse counts."""
+        """Only an exact note counts. Several for one backup contradict each other, so none of them counts."""
         def listed(*tags):
             box = b.Box(b.PROVIDERS["hetzner"], {}, "")
             notes = [dict(row(5), id=f"{i:064x}", tags=t) for i, t in enumerate(tags)]
             with patch.object(b.Box, "restic", return_value=json.dumps([row(1)] + notes)):
-                return box.snapshots()[A["id"]]["unread"]
-        of = "of-" + A["id"]
-        self.assertEqual(listed(["status", of, "unread-0"]), 0)
-        self.assertEqual(listed(["status", of, "unread-0"], ["status", of, "unread-3"]), 3)
+                found = box.snapshots()[A["id"]]
+            return found["unread"], found["status_id"], box.lost
+        of, none = "of-" + A["id"], (None, None, set())
+        self.assertEqual(listed(["status", of, "unread-0"]), (0, "0"*64, set()))
+        self.assertEqual(listed(["status", of, "unread-0"], ["status", of, "unread-3"]), none)
+        self.assertEqual(listed(["status", "of-" + B["id"], "unread-0"]), (None, None, {B["id"]}))
         for wrong in ([of, "unread-0"], ["status", of], ["status", of, "unread-0", "x"], ["status", "of-1", "unread-0"], None):
-            self.assertIsNone(listed(wrong))
+            self.assertEqual(listed(wrong), none)
+
+    def test_history(self):
+        """Backups that are missing, unknown or have a different note than the one in the records are noticed."""
+        state, box = dict(format=2, snapshots=[b.entry(A), b.entry(B)]), Mock(lost=())
+        with quiet():
+            b.same_history(box, state, rows(A, B))
+            for odd in ((A,), (A, B, C), (A, dict(B, unread=1)), (A, dict(B, status_id="e"*64)),
+                        (A, dict(B, unread=None, status_id=None))):
+                self.assertRaises(b.Stop, b.same_history, box, state, rows(*odd))
+            self.assertRaises(b.Stop, b.same_history, Mock(lost={"x"}), state, rows(A, B))
 
     def test_default_restore(self):
         for unread in (1, None):
@@ -115,7 +134,61 @@ class Records(unittest.TestCase):
         self.assertIn("backups 1, 3", out.getvalue())
 
 
+class Comparison(unittest.TestCase):
+    def test_macos_files(self):
+        """Only what macOS itself manages is left out. Anything else with such a name counts."""
+        with tempfile.TemporaryDirectory() as folder:
+            one, two = Path(folder) / "one", Path(folder) / "two"
+            for place in (one, two):
+                place.mkdir()
+                (place / "text").write_text("x")
+            (one / ".DS_Store").write_text("Finder")
+            (one / ".Trashes").mkdir()
+            (one / "._text").write_bytes(b"\0\5\x16\7 tags")
+
+            def missing(top=True, foreign=True):
+                done = dict(files=0, bytes=0, next=1e20, companions=0, foreign=foreign)
+                return {path.name for _, path in b.differences(one, two, done, top)}, done["companions"]
+            self.assertEqual(missing(), (set(), 1))
+            self.assertEqual(missing(top=False), ({".Trashes"}, 1))
+            self.assertEqual(missing(foreign=False), ({"._text"}, 0))
+            (one / "._text").write_bytes(b"my own notes")
+            self.assertEqual(missing(), ({"._text"}, 0))
+            (one / "._text").unlink()
+            (one / ".DS_Store").unlink()
+            (one / ".DS_Store").mkdir()
+            (one / ".Trashes").rmdir()
+            (one / ".Trashes").write_text("a file")
+            self.assertEqual(missing(), ({".DS_Store", ".Trashes"}, 0))
+
+    def test_physical_drives(self):
+        """Two volumes on one device, a disk image, and a device that macOS doesn't name are not separate drives."""
+        containers = [dict(Volumes=[dict(DeviceIdentifier="disk6s1"), dict(DeviceIdentifier="disk6s2")],
+                           PhysicalStores=[dict(DeviceIdentifier="disk5s2")]),
+                      dict(Volumes=[dict(DeviceIdentifier="disk8s1")], PhysicalStores=[dict(DeviceIdentifier="disk7s2")])]
+
+        def drives(volume, **kind):
+            def describe(item):
+                return dict(kind, DeviceIdentifier=item, ParentWholeDisk=item.partition("s2")[0])
+            with patch.object(b, "describe_volume", describe), patch.object(b, "apfs_containers", return_value=containers):
+                return b.physical_drives(volume)
+        self.assertEqual(drives("disk6s1"), {"disk5"})
+        self.assertEqual(drives("disk6s2"), {"disk5"})
+        self.assertEqual(drives("disk8s1", VirtualOrPhysical="Physical", BusProtocol="USB"), {"disk7"})
+        for volume, kind in (("disk6s1", dict(BusProtocol="Disk Image")), ("disk6s1", dict(VirtualOrPhysical="Virtual")),
+                             ("disk9s1", {})):
+            with self.assertRaises(b.Stop):
+                drives(volume, **kind)
+
+
 class Connection(unittest.TestCase):
+    def test_clipboard_failure(self):
+        for status, warned in ((0, False), (1, True)):
+            with patch.object(b.subprocess, "run", return_value=Mock(returncode=status)), \
+                 contextlib.redirect_stderr(io.StringIO()) as output:
+                b.clear_clipboard()
+            self.assertEqual("could not clear" in output.getvalue(), warned)
+
     def test_clipboard(self):
         """It is cleared however the password questions end."""
         for ending in (KeyboardInterrupt, EOFError, b.Stop("x")):

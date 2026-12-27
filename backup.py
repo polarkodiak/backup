@@ -66,6 +66,7 @@ DAMAGE = "failed to authenticate decrypted block|not an encrypted file|too short
 CHANGED_TARGET = "The drive to restore to changed. Run this again."
 NOT_CURRENT = ("That is not the SHA-256 of this Mac's inventory. Nothing was changed.\n"
                "See 'Inventory does not match' in RECOVERY.md.")
+NOT_OFFLINE = "See 'Not an offline copy' in RECOVERY.md."
 CHANGED = "Other backups appeared or disappeared online meanwhile. To see them: boxbackup list"
 MINIMUM = {"restic": (0, 20, 0), "rclone": (1, 76, 1)}
 # No i, l, o or u, so a handwritten password can't be misread.
@@ -176,16 +177,23 @@ def provider_of(state):
     return PROVIDERS[state.get("provider", "hetzner")]
 
 
+def valid_status(item):
+    """How many items a backup lacks, with the ID of the note that says so. Without a note, both are None."""
+    note, unread = item["status_id"], item["unread"]
+    return note is None and unread is None or valid_id(note) and type(unread) is int and unread >= 0
+
+
 def valid(state):
     """Whether these are records that boxbackup could have written."""
     try:
         rows = state["snapshots"]
-        return (state["format"] == 1 and isinstance(rows, list) and isinstance(state["uuid"], str)
+        return (state["format"] in (1, 2) and isinstance(rows, list) and isinstance(state["uuid"], str)
                 and bool(re.fullmatch(provider_of(state).login, state["login"]))
                 and Path(state["source"]).parent == VOLUMES and Path(state["source"]).name != ".."
                 and (valid_id(state["repository"]) or state["repository"] is None and not rows)
                 and all(valid_id(row["id"]) and row["kind"] in ("drive", "test")
                         and bool(re.fullmatch("[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}", row["time"])) for row in rows)
+                and (state["format"] == 1 or all(map(valid_status, rows)))
                 and len({row["id"] for row in rows}) == len(rows))
     except (AttributeError, KeyError, TypeError, ValueError):
         return False
@@ -204,6 +212,8 @@ def load():
         return None
     private(path)
     state = parsed(path.read_bytes())
+    require(not isinstance(state, dict) or "vault" not in state, "These records belong to the offline edition of "
+            "boxbackup.\nNothing was changed. See 'Offline edition' in RECOVERY.md.")
     require(valid(state), f"This Mac's records in {path} are damaged. Your backup is not affected.\n"
                           "See 'Damaged records on this Mac' in RECOVERY.md.")
     return state
@@ -272,6 +282,10 @@ def describe_volume(path):
     return plistlib.loads(subprocess.check_output(["/usr/sbin/diskutil", "info", "-plist", str(path)]))
 
 
+def apfs_containers():
+    return plistlib.loads(subprocess.check_output(["/usr/sbin/diskutil", "apfs", "list", "-plist"]))["Containers"]
+
+
 def no_drive(name):
     found = ", ".join(sorted(p.name for p in VOLUMES.iterdir())) if VOLUMES.is_dir() else ""
     return Stop(f"No drive named {shown(name)} is connected and unlocked. Found: {shown(found)}")
@@ -322,7 +336,8 @@ def stay_awake():
 
 
 def clear_clipboard():
-    subprocess.run(["/usr/bin/pbcopy"], input=b"", check=False)
+    if subprocess.run(["/usr/bin/pbcopy"], input=b"", check=False).returncode:
+        print("WARNING: could not clear the clipboard. If you pasted a password, copy any other text now.", file=sys.stderr)
 
 
 # The connection -------------------------------------------------------------
@@ -393,7 +408,7 @@ def ask_main_login():
     return login
 
 
-def connect(provider, login, first="Access", login_only=False):
+def connect(provider, login, first="Access", login_only=False, writing=False):
     """Verify the server, then ask for the passwords, then log in."""
     check_tools()
     env = base_environment()
@@ -432,9 +447,14 @@ def connect(provider, login, first="Access", login_only=False):
     except subprocess.CalledProcessError as error:
         raise Stop("The server refused the login. Check the username and the "
                    f"{first} password.\n" + last_line(error))
-    if not login_only and any(item["Name"] == ".ssh" for item in box.top) and box.login_keys() != []:
-        print("\nWARNING: this login also accepts SSH keys, which boxbackup never uses. Whoever has such a key can\n"
-              "delete the backup, even after you change the password. See 'SSH keys' in RECOVERY.md.\n", flush=True)
+    if not login_only and any(item["Name"] == ".ssh" for item in box.top):
+        found = box.login_keys()
+        warning = ("This login also accepts SSH keys, which boxbackup never uses. Whoever has such a key can delete the\n"
+                   "backup, even after you change the password. See 'SSH keys' in RECOVERY.md.")
+        require(not found or not writing, warning + "\nNothing was changed.")
+        if found or found is None:
+            print("\nWARNING: " + (warning if found else "there is a folder for SSH keys that can't be read. "
+                                                         "See 'SSH keys' in RECOVERY.md."), flush=True)
     return box
 
 
@@ -451,6 +471,7 @@ class Box:
         self.env = env
         self.password = password.encode() + b"\n"
         self.top = []
+        self.lost = set()
 
     def listing(self, place, *options):
         return json.loads(run([tool("rclone"), "lsjson", place, "--retries", "1", "--low-level-retries",
@@ -511,12 +532,13 @@ class Box:
         return not any(item["Name"] == "backup" for item in found)
 
     def login_keys(self, folder=""):
-        """Files with SSH keys that open this login. None means that there is something, but it can't be read."""
+        """Files with SSH keys that open this login. None means that the folder for them can't be read."""
         try:
-            found = self.listing(f"storage:{folder}.ssh", "-R", "--files-only")
+            found = self.listing(f"storage:{folder}.ssh", "--files-only")
         except subprocess.CalledProcessError as error:
             return [] if error.returncode == 3 else None  # 3 means that there is no such folder.
-        return [f"{folder}.ssh/{item['Path']}" for item in found if not item["Path"].startswith("disabled-")]
+        # Servers look for authorized_keys and authorized_keys2. Other files there don't open anything.
+        return sorted(f"{folder}.ssh/{item['Name']}" for item in found if item["Name"].startswith("authorized_keys"))
 
     def set_aside_unfinished(self):
         """Setup can be cut off after restic stored its key but before its settings. restic then refuses to
@@ -543,27 +565,33 @@ class Box:
         return value
 
     def snapshots(self):
-        """The backups by ID. "unread" says how many items each one lacks, or None if nobody confirmed it."""
+        """The backups by ID. "unread" says how many items each one lacks, or None if nobody confirmed it.
+        "status_id" is the note that says so. Notes whose backup is gone are in self.lost."""
         rows = json.loads(self.restic("snapshots", "--json", "--no-lock"))
         require(len({row["id"] for row in rows}) == len(rows) and all(valid_id(row["id"]) for row in rows),
                 "Unexpected list of backups.")
-        result, unread = {}, {}
+        result, notes = {}, {}
         for row in rows:
             note = re.fullmatch("of-([0-9a-f]{64}) status unread-([0-9]+)", " ".join(sorted(row.get("tags") or [])))
             if note:
-                unread[note[1]] = max(int(note[2]), unread.get(note[1], 0))
+                notes.setdefault(note[1], []).append((row["id"], int(note[2])))
             else:
                 result[row["id"]] = row
         for row in result.values():
-            row["unread"] = unread.get(row["id"])
+            found = notes.pop(row["id"], [])
+            # boxbackup writes one note for each backup. If there are several, none of them counts.
+            row["status_id"], row["unread"] = found[0] if len(found) == 1 else (None, None)
+        self.lost = set(notes)
         return result
 
     def confirm(self, snapshot, unread):
-        """Store with the backup, encrypted like it, whether it is complete. Every Mac can then see it."""
+        """Store with the backup, encrypted like it, whether it is complete. Every Mac can then see it.
+        Returns the ID of that note."""
         path = ROOT / "status.txt"
         write_private(path, b"The tags of this entry say how many items a backup lacks.\n")
-        _, failed = self.backup(path, "status", "of-" + snapshot, f"unread-{unread}")
+        summary, failed = self.backup(path, "status", "of-" + snapshot, f"unread-{unread}")
         require(not failed, "Could not confirm the backup. Run backup again.")
+        return summary["snapshot_id"]
 
     def backup(self, source, *tags):
         """Back up one folder. Returns restic's summary and the items it could not read."""
@@ -707,11 +735,32 @@ def accept(state, extra):
 
 def entry(row):
     return dict(id=row["id"], time=f"{moment(row).astimezone():%Y-%m-%d %H:%M}",
-                kind="drive" if "drive" in (row.get("tags") or []) else "test")
+                kind="drive" if "drive" in (row.get("tags") or []) else "test",
+                status_id=row["status_id"], unread=row["unread"])
 
 
-def open_box(state):
-    box = connect(provider_of(state), state["login"])
+def same_status(box, state, rows):
+    """Stop if a note about a backup's completeness is not the one in the records, or outlived its backup."""
+    require(not box.lost, f"{len(box.lost)} backup(s) are gone, although the notes about them are still there.\n"
+                          "See 'Backups are missing' in RECOVERY.md.")
+    for item in state["snapshots"] if state["format"] > 1 else ():
+        row = rows.get(item["id"])
+        require(not row or (row["status_id"], row["unread"]) == (item["status_id"], item["unread"]),
+                f"The note about whether the backup of {item['time']} is complete was changed or deleted.\n"
+                "See 'Backups are missing' in RECOVERY.md.")
+
+
+def same_history(box, state, rows):
+    """Stop unless the online backup holds exactly what the records say."""
+    missing, extra = compare(state, rows)
+    require(not missing, "Stopped because backups are missing. See 'Backups are missing' in RECOVERY.md.")
+    require(not extra, "Stopped because of these backups. If you made them, run: boxbackup backup\n"
+                       "Otherwise see 'Unknown backups' in RECOVERY.md.")
+    same_status(box, state, rows)
+
+
+def open_box(state, writing=False):
+    box = connect(provider_of(state), state["login"], writing=writing)
     require(box.identity() == state["repository"], "This is a different backup than the one set up here.")
     return box, box.snapshots()
 
@@ -726,11 +775,11 @@ def start():
         name = ask_provider()
         login = ask_login(PROVIDERS[name])
         source, uuid = ask_volume("Name of the drive to back up: ")
-        state = dict(format=1, provider=name, login=login, source=str(source), uuid=uuid, repository=None, snapshots=[])
+        state = dict(format=2, provider=name, login=login, source=str(source), uuid=uuid, repository=None, snapshots=[])
     provider = provider_of(state)
     print(f"This sets up a new backup of {shown(state['source'])} at {provider.name} in {state['login']}.")
     require(input("Type NEW to continue: ") == "NEW", "Stopped. Nothing was changed.")
-    box = connect(provider, state["login"])
+    box = connect(provider, state["login"], writing=True)
     if not fresh and not state["repository"]:
         box.set_aside_unfinished()
     if box.is_empty():
@@ -789,9 +838,13 @@ def backup():
         require(input("Type REPLACED if this drive replaces it, or press Return to stop: ") == "REPLACED",
                 "Stopped. Nothing was changed.")
     stay_awake()
-    box, rows = open_box(state)
+    box, rows = open_box(state, writing=True)
     missing, extra = compare(state, rows, load()["snapshots"])
     require(not missing, "Stopped before changing anything, because backups are missing.")
+    same_status(box, state, rows)
+    if state["format"] == 1:
+        # Older records don't say how complete each backup is. From now on they do.
+        state.update(format=2, snapshots=[entry(rows[item["id"]]) for item in state["snapshots"]])
     if extra:
         accept(state, extra)
     before = numbered(rows)
@@ -817,10 +870,14 @@ def backup():
     print("Checking the stored backup and downloading a 1 GB sample.")
     require(box.visible("check", "--no-lock", "--read-data-subset=1G") == 0,
             "The online backup failed its check. See 'Damaged backup' in RECOVERY.md.")
-    box.confirm(sid, len(unread))
+    note = box.confirm(sid, len(unread))
     final = box.snapshots()
     require(set(final) == set(after), CHANGED)
-    require(final[sid]["unread"] == len(unread), "Could not confirm the backup. Run backup again.")
+    require((final[sid]["status_id"], final[sid]["unread"]) == (note, len(unread)),
+            "Could not confirm the backup. Run backup again.")
+    state["snapshots"][-1] = entry(final[sid])
+    same_status(box, state, final)
+    save(state)
     number = next(n for n, row in numbered(final).items() if row["id"] == sid)
     print(f"\nFiles: {summary['total_files_processed']:,} ({summary['files_new']:,} new, "
           f"{summary['files_changed']:,} changed). Size: {size(summary['total_bytes_processed'])}. "
@@ -1001,13 +1058,23 @@ def earlier_parts(path, same):
     return {}
 
 
-def check(resume=False):
-    """Read everything stored online. Only a check that did so in one run is called a full check."""
+def check(resume=False, data_only=False):
+    """Read everything stored online. Only a check that did so in one run is called a full check.
+
+    It first proves with the person's saved value that no backup is missing. data_only skips that proof."""
     state = needed_state()
+    raw = (ROOT / "state.json").read_bytes()
+    if not data_only:
+        require(ask_digest("The last Inventory SHA-256 you saved: ") == digest(raw), NOT_CURRENT)
+        state = parsed(raw)
     stay_awake()
     box, rows = open_box(state)
-    missing, _ = compare(state, rows)
-    path = ROOT / "check.json"
+    if data_only:
+        print("This looks only at the stored data. It doesn't prove that no backup is missing.")
+        compare(state, rows)
+    else:
+        same_history(box, state, rows)
+    path = ROOT / ("data.json" if data_only else "check.json")
     same = dict(repository=state["repository"], ids=sorted(rows), parts=PARTS)
     days = earlier_parts(path, same) if resume else {}
     require(days or not resume, "There is no recent interrupted check of these backups. Use: boxbackup check")
@@ -1025,12 +1092,15 @@ def check(resume=False):
             if os.path.lexists(path):
                 path.unlink()
             raise
-        require(status == 0, "This part failed. If the internet connection dropped, run: boxbackup check --continue\n"
-                             "Otherwise see 'Damaged backup' in RECOVERY.md.")
+        require(status == 0, "This part failed. If the internet connection dropped, run: boxbackup check --continue"
+                             + " --data-only" * data_only + "\nOtherwise see 'Damaged backup' in RECOVERY.md.")
         days[part] = datetime.date.today().isoformat()
         write_private(path, json.dumps(dict(same, days=days)).encode())
-    require(not missing, "What is stored is intact, but backups are missing. See 'Backups are missing' in RECOVERY.md.")
-    require(set(box.snapshots()) == set(rows), CHANGED)
+    if data_only:
+        path.unlink()
+        print("\nDATA CHECKED. What is stored can be read. This doesn't prove that no backup is missing.")
+        return
+    same_history(box, state, box.snapshots())
     write_private(ROOT / "checked.txt", min(days.values()).encode())
     path.unlink()
     backups = numbered(rows)
@@ -1041,7 +1111,8 @@ def check(resume=False):
         print("\nCHECK FINISHED IN SEVERAL RUNS. Each part was intact on the day shown above or read just now.\n"
               "Parts read earlier were not read again. Before you delete any older copy, run: boxbackup check")
     else:
-        print("\nFULL CHECK COMPLETE. Everything stored online was downloaded in this run and is intact.")
+        print("\nFULL CHECK COMPLETE. Everything stored online was downloaded in this run and is intact,\n"
+              "and no backup in this Mac's records is missing.")
 
 
 def reconnect():
@@ -1052,13 +1123,14 @@ def reconnect():
     box = connect(PROVIDERS[name], login)
     repository, rows = box.identity(), box.snapshots()
     show(rows)
+    same_status(box, dict(format=2, snapshots=[]), rows)
     other = [row["paths"][0] for row in numbered(rows).values() if not of_drive(row, source)]
     require(not other, f"These backups were made from {shown(other[-1]) if other else ''}. Give this drive that name\n"
                        "in Finder, connect it again and run reconnect again.")
     print("Compare the last line with your written record. Its number is lower if any backup is missing.")
     require(input("Type MATCHES if it is the same, or press Return to stop: ") == "MATCHES",
             "Stopped. Nothing was changed. See 'Backups are missing' in RECOVERY.md.")
-    save(dict(format=1, provider=name, login=login, source=str(source), uuid=uuid, repository=repository,
+    save(dict(format=2, provider=name, login=login, source=str(source), uuid=uuid, repository=repository,
               snapshots=[entry(row) for row in sorted(rows.values(), key=moment)]))
     print("\nRECONNECTED. Next: save the value below, then run boxbackup records")
     show_inventory()
@@ -1105,12 +1177,15 @@ def recover():
     box, rows = open_box(state)
     require(not any(compare(state, rows)),
             "This inventory does not match the online backup. See 'Verified recovery' in RECOVERY.md.")
+    same_status(box, state, rows)
     print("Every backup in the inventory is there, and no others.")
     choose_and_restore(box, rows, state)
     if not os.path.lexists(ROOT / "state.json"):
         print("\nThis Mac has no records yet. Open the restored files first and see that they are right.")
         if input("Type ADOPT to continue this backup on this Mac, or press Return to finish: ") == "ADOPT":
-            require(set(box.snapshots()) == set(rows), CHANGED)
+            fresh = box.snapshots()
+            require(set(fresh) == set(rows), CHANGED)
+            same_status(box, state, fresh)
             write_private(ROOT / "state.json", raw)
             print("This Mac now continues the backup. Next: boxbackup check")
 
@@ -1126,7 +1201,8 @@ def save_records():
     path = parent / f"Inventory-{datetime.datetime.now():%Y-%m-%d-%H%M}-{value[:8]}.json"
     if not os.path.lexists(path):
         write_private(path, raw)
-    require(not path.is_symlink() and path.read_bytes() == raw, "The copy is not right. Use another drive.")
+    require(not path.is_symlink() and path.read_bytes() == raw and inspect_volume(parent) == uuid,
+            "The copy is not right. Use another drive.")
     print(f"\nINVENTORY SAVED as {path.name} on {shown(parent.name)}. Keep the older ones too.")
 
 
@@ -1150,14 +1226,16 @@ def keys():
             print(" ", shown(path))
         require(input("boxbackup never uses SSH keys. Type DISABLE to switch all of these off, or press Return to stop: ")
                 == "DISABLE", "Stopped. Nothing was changed.")
+        require(search() == found, "These files changed meanwhile, so someone may be connected right now.\n"
+                                   "Nothing was changed. See 'SSH keys' in RECOVERY.md.")
         for path in found:
             folder, _, _ = path.partition(".ssh/")
-            run([tool("rclone"), "moveto", "storage:" + path,
-                 f"storage:{folder}.ssh/disabled-{secrets.token_hex(4)}"], box.env)
+            run([tool("rclone"), "moveto", "--immutable", "storage:" + path,
+                 f"storage:{folder}.ssh/disabled-{secrets.token_hex(8)}"], box.env)
         require(not search(), "Some SSH keys are still there. Run this again.")
-        print("They were renamed, so they no longer work.")
-    print(f"\nNO SSH KEYS. {login} accepts only its password" + (", and so do sub-accounts whose\n"
-          "directory is directly in the Storage Box, such as " + FOLDER + "." if provider.main else "."))
+        print("They were renamed, so nobody can log in with them again. A connection that is already open stays open.")
+    print(f"\nNO SSH KEYS found for {login}" + (", nor for sub-accounts whose directory is directly\n"
+          "in the Storage Box, such as " + FOLDER + "." if provider.main else "."))
 
 
 # Comparing two folders ------------------------------------------------------
@@ -1205,25 +1283,41 @@ def same_contents(one, two, done):
                 return True
 
 
+def mac_only(path, top):
+    """Whether macOS manages this item by itself, so that it means nothing if it differs."""
+    if path.name == ".DS_Store":  # Finder rewrites these at any time.
+        return stat.S_ISREG(path.lstat().st_mode)
+    return top and path.name in SKIPPED and stat.S_ISDIR(path.lstat().st_mode)
+
+
+def companion(path):
+    """Whether macOS keeps the tags of another file in this one. Such a file starts with these four bytes."""
+    if not stat.S_ISREG(path.lstat().st_mode):
+        return False
+    with open(path, "rb") as handle:
+        return handle.read(4) == b"\0\5\x16\7"
+
+
 def differences(one, two, done, top=True):
     """Yield everything that differs. This only reads, and it never follows a link."""
     try:
-        lists = [set(os.listdir(folder)) for folder in (one, two)]
+        left, right = [{name for name in os.listdir(folder) if not mac_only(folder / name, top)} for folder in (one, two)]
     except OSError as error:
         yield f"can't be read ({error.strerror})", error.filename or one
         return
-    # Finder rewrites .DS_Store at any time. The others are macOS's own folders, only at the top.
-    left, right = [names - {".DS_Store"} - set(SKIPPED if top else ()) for names in lists]
     # The same accented name can be stored in two ways.
     twins = {nfc(name): name for name in right - left}
     pairs = [(name, name) for name in left & right]
     for name in left - right:
-        if nfc(name) in twins:
-            pairs.append((name, twins.pop(nfc(name))))
-        elif done["foreign"] and name.startswith("._") and name[2:] in lists[0]:
-            done["companions"] += 1
-        else:
-            yield "missing in the copy", one / name
+        try:
+            if nfc(name) in twins:
+                pairs.append((name, twins.pop(nfc(name))))
+            elif done["foreign"] and name.startswith("._") and name[2:] in left and companion(one / name):
+                done["companions"] += 1
+            else:
+                yield "missing in the copy", one / name
+        except OSError as error:
+            yield f"can't be read ({error.strerror})", error.filename or one / name
     for name in right - left - {other for _, other in pairs}:
         yield "only in the copy", two / name
     for name, other in sorted(pairs):
@@ -1265,19 +1359,51 @@ def ask_folder(prompt):
     return path
 
 
-def compare_folders():
+def volume_of(path):
+    while not os.path.ismount(path):
+        path = path.parent
+    return path
+
+
+def physical_drives(volume):
+    """The devices that really hold an APFS volume. Two volumes can share one, and a disk image is only a file."""
+    volume = describe_volume(volume)["DeviceIdentifier"]
+    stores = [store["DeviceIdentifier"] for container in apfs_containers()
+              if volume in [item["DeviceIdentifier"] for item in container["Volumes"]]
+              for store in container["PhysicalStores"]]
+    drives = {describe_volume(store)["ParentWholeDisk"] for store in stores}
+    require(drives, "macOS doesn't say which device holds this drive. " + NOT_OFFLINE)
+    for info in map(describe_volume, drives):
+        require(info.get("BusProtocol") != "Disk Image" and info.get("VirtualOrPhysical") != "Virtual",
+                "One of these is a disk image, not a drive of its own. " + NOT_OFFLINE)
+    return drives
+
+
+def offline_copy(one, two):
+    """Prove that this copy survives the loss of the original drive, and return the two encrypted volumes."""
+    first, second = volume_of(one), volume_of(two)
+    require(one == first and two != second, "Give the whole drive for the originals, and the Restored folder on the\n"
+                                            "other drive for the copy.")
+    volumes = inspect_volume(first), inspect_volume(second)
+    require(not physical_drives(first) & physical_drives(second),
+            "Both are on the same physical drive, so they can break or get lost together. " + NOT_OFFLINE)
+    return volumes
+
+
+def compare_folders(offline=False):
     print("This compares two drives or folders and changes nothing.")
-    one = ask_folder("Drive or folder with the originals: ")
-    two = ask_folder("Drive or folder with the copy: ")
-    require(one != two and one not in two.parents and two not in one.parents, "Choose two separate folders.")
-    drive = one
-    while not os.path.ismount(drive):
-        drive = drive.parent
+    one = ask_folder("Drive or folder with the originals: ").resolve()
+    two = ask_folder("Drive or folder with the copy: ").resolve()
+    require(not any(one.samefile(path) for path in (two, *two.parents))
+            and not any(two.samefile(path) for path in one.parents), "Choose two separate folders.")
+    volumes = offline_copy(one, two) if offline else None
+    drive = volume_of(one)
     # Other formats can't store tags, so macOS keeps them in companion files whose names start with ._
     foreign = describe_volume(drive).get("FilesystemType") not in ("apfs", "hfs")
     stay_awake()
     done, found = dict(files=0, bytes=0, next=0, companions=0, foreign=foreign), []
-    for problem, path in differences(one, two, done):
+    # Either side can be a whole drive, for example when files were copied back from an offline copy to a new drive.
+    for problem, path in differences(one, two, done, top=one == drive or two == volume_of(two)):
         line = f"{problem}: {shown(path)}"
         if line in found[-1:]:
             continue  # On a Mac, neither the contents nor the tags of a protected folder can be read.
@@ -1294,6 +1420,9 @@ def compare_folders():
         raise Stop(f"DIFFERENT. Found {len(found):,} difference(s) and {done['files']:,} files with the same contents.\n"
                    f"The full list is in {path}\nSee 'The copy is different' in RECOVERY.md.", 3)
     require(done["files"], "There are no files here to compare.")
+    if offline:
+        require(offline_copy(one, two) == volumes, "One of the drives changed. Start the comparison again.")
+        print("The copy is on a different physical drive, and both drives are encrypted.")
     print(f"SAME. All {done['files']:,} files ({size(done['bytes'])}) have the same names, contents, dates and tags.")
 
 
@@ -1329,9 +1458,15 @@ def main():
     parser.add_argument("command", choices=COMMANDS, metavar="command")
     parser.add_argument("--continue", dest="resume", action="store_true",
                         help="with check: read only the parts that an interrupted check did not finish")
+    parser.add_argument("--data-only", action="store_true",
+                        help="with check: read the stored data, even if backups are missing or you have no inventory value")
+    parser.add_argument("--offline", action="store_true",
+                        help="with compare: also prove that the copy is on another physical, encrypted drive")
     args = parser.parse_args()
-    if args.resume and args.command != "check":
-        parser.error("--continue is for check only")
+    if (args.resume or args.data_only) and args.command != "check":
+        parser.error("--continue and --data-only are for check only")
+    if args.offline and args.command != "compare":
+        parser.error("--offline is for compare only")
     try:
         require_mac()
         warnings.simplefilter("error", getpass.GetPassWarning)
@@ -1343,8 +1478,10 @@ def main():
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise Stop("boxbackup is already running in another window.")
-            if args.resume:
-                check(resume=True)
+            if args.command == "check":
+                check(args.resume, args.data_only)
+            elif args.command == "compare":
+                compare_folders(args.offline)
             else:
                 COMMANDS[args.command][0]()
     except Stop as problem:

@@ -1,4 +1,6 @@
 """Check the installed program on a disposable Mac: protection, drives, passwords and updates."""
+import contextlib
+import io
 import os
 from pathlib import Path
 import shutil
@@ -6,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unicodedata
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import Terminal, b
@@ -125,11 +128,55 @@ def foreign_drive():
                 assert terminal.status == status and text in seen, seen
                 return seen
             assert "1 companion files" in compare(0, "SAME. All 1 files")
+            # A file of one's own can have such a name too.
+            for name_of_file in ("note", "._note"):
+                (old / "Trips" / name_of_file).write_text("mine")
+            shutil.copy2(old / "Trips/note", new / "Trips/note")
+            assert "/Trips/._note" in compare(3, "missing in the copy: ")
+            (old / "Trips/._note").unlink()
+            compare(0, "SAME. All 2 files")
             attribute(new / "Trips/caf\u00e9.txt", "red")
             compare(3, "different tags or attributes: ")
         finally:
             subprocess.run(["hdiutil", "detach", "-force", str(old)], check=False, stdout=subprocess.DEVNULL)
     print("PASS comparison with a drive in another format")
+
+
+def offline_copy():
+    """An offline copy must be on another device. This looks at the devices of real drives and disk images."""
+    info = b.describe_volume("disk0")
+    print("The Mac's own drive:", {key: info.get(key) for key in ("BusProtocol", "VirtualOrPhysical", "ParentWholeDisk")})
+    with tempfile.TemporaryDirectory() as folder:
+        images = []
+        try:
+            for name in ("one", "two"):
+                (Path(folder) / name).mkdir()
+                images.append(MacVolumes((Path(folder) / name).resolve()))
+            tag = os.urandom(3).hex()
+            source, same, other = [box.make(f"{name} {tag}") for box, name in
+                                   zip((images[0], images[0], images[1]), ("Source", "Same", "Other"))]
+            for place in (source, same / "Restored-x", other / "Restored-x"):
+                place.mkdir(exist_ok=True)
+                (place / "photo.jpg").write_text("x")
+
+            def compare(copy):
+                with patch("builtins.input", side_effect=[source.name, f"{copy.name}/Restored-x"]), \
+                     patch.object(b, "stay_awake"), contextlib.redirect_stdout(io.StringIO()) as output:
+                    b.compare_folders(offline=True)
+                return output.getvalue()
+            refuses("disk image", compare, other)
+            describe = b.describe_volume
+
+            def as_if_real(item):
+                return {key: value for key, value in describe(item).items() if key not in ("BusProtocol", "VirtualOrPhysical")}
+            with patch.object(b, "describe_volume", as_if_real):
+                assert b.physical_drives(source) == b.physical_drives(same) != b.physical_drives(other)
+                assert "different physical drive" in compare(other) and "SAME. All 1 files" in compare(other)
+                refuses("same physical drive", compare, same)
+        finally:
+            for image in images:
+                image.close()
+    print("PASS offline copies on different devices")
 
 
 def updates():
@@ -155,5 +202,5 @@ def updates():
     print("PASS updates of restic and rclone")
 
 
-for test in (installed, ordinary_use, drives, foreign_drive, updates):
+for test in (installed, ordinary_use, drives, foreign_drive, offline_copy, updates):
     test()

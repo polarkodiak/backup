@@ -164,7 +164,8 @@ First run the same command again, unless the message says `DANGER` or that backu
 | `DANGER: this server is not…` | See [Server identity](#server-identity). |
 | `The server refused the login` | See [Login refused](#login-refused). |
 | `The folder for the backup already holds other files` | See [Other files are in the way](#other-files-are-in-the-way). |
-| `WARNING: this login also accepts SSH keys` | See [SSH keys](#ssh-keys). |
+| `This login also accepts SSH keys` or `there is a folder for SSH keys that can't be read` | See [SSH keys](#ssh-keys). |
+| `These files changed meanwhile` | Someone may be connected right now. [Lock someone out](#lock-someone-out). |
 | `Found no backup that these Crypt and Salt passwords open` | You may be using sheets from another backup, or the backup was deleted. Never run `start` for an existing backup. If the sheets are right, see [Backups are missing](#backups-are-missing). |
 | `The Restic password does not open this backup` | You may be using Sheet 1 from another backup. |
 | `No drive named … is connected and unlocked` | Connect and unlock the drive. Type its name exactly as in Finder. |
@@ -178,17 +179,21 @@ First run the same command again, unless the message says `DANGER` or that backu
 | `That is not the SHA-256 of this Mac's inventory` or `of this file` | See [Inventory does not match](#inventory-does-not-match). |
 | `This inventory does not match the online backup` | See [Verified recovery](#verified-recovery). |
 | `Other backups appeared or disappeared` | Another Mac may have made a backup at the same time. Your own is stored and recorded. Run `boxbackup list`. If it shows a warning, see [Backups are missing](#backups-are-missing). |
-| `Some of these are not backups of your drive` | See [Unknown backups](#unknown-backups). |
+| `is complete was changed or deleted` or `although the notes about them are still there` | See [Backups are missing](#backups-are-missing). |
+| `Stopped because of these backups` or `Some of these are not backups of your drive` | See [Unknown backups](#unknown-backups). |
 | `These backups were made from` | The drive needs the same name as before. In Finder, rename it, eject it and connect it again. |
 | `the newest backup is not known to be complete`, `NOT CONFIRMED` or `FILES MAY BE MISSING` | See [Incomplete backups](#incomplete-backups). |
 | `Could not confirm the backup` | The files are stored, but the note that the backup is complete is not. Run `boxbackup backup` again. |
 | `There is no recent interrupted check` | Run `boxbackup check` without `--continue`. |
 | `This backup is from a case-sensitive drive` | [Erase an empty drive](README.md#erase-a-drive-and-encrypt-it) as **APFS (Case-sensitive, Encrypted)** and restore to it. |
 | `DIFFERENT` | See [The copy is different](#the-copy-is-different). |
+| `Both are on the same physical drive`, `One of these is a disk image` or `macOS doesn't say which device holds this drive` | See [Not an offline copy](#not-an-offline-copy). |
 | `The drive changed` or `The drive to restore to changed` | The drive was unplugged or replaced while boxbackup was working. Connect the right one and run the command again. |
 | `This backup holds no files` | Open the drive in Finder. If your files are gone, don't erase anything. [Restore files](#restore-files) from an earlier backup number. |
 | `Your home folder is not on this Mac` | Restore to an encrypted external drive instead of `THIS MAC`. |
 | `this Mac reported a problem` | Read the text after `Details`. For `No space left on device`, make space on the Mac's own disk. For `Operation not permitted`, see that row above. |
+| `could not clear the clipboard` | If you pasted a password, copy any other text now, so that no other app can read the password. |
+| `These records belong to the offline edition` | See [Offline edition](#offline-edition). |
 | `something unexpected happened` | Update as in [Update the tools](README.md#update-the-tools) and run the command again. Nothing already stored was lost. |
 | `already running in another window` | Wait for the other window to finish. |
 
@@ -227,6 +232,14 @@ The server did not prove that it is HostBrr's `ftpus1.hostypanel.com`. No passwo
 
 Backups that existed are gone, or your paper record is newer than the newest online backup. boxbackup never deletes backups, so someone or something else did.
 
+The same applies if only a note is gone or changed. With every backup, boxbackup stores a note that says whether it is complete, and it never changes that note.
+
+To see whether what is left can still be read, use the command below. It proves nothing about what is gone. `boxbackup restore` still works for the backups that are left.
+
+```sh
+boxbackup check --data-only
+```
+
 1. **Leave your drive and `Second Copy` unplugged** until you know that this Mac is safe.
 2. [Lock someone out](#lock-someone-out).
 3. If you suspect malware on the Mac, erase the Mac and [set it up as a new one](#use-a-new-mac). Erase no other drive.
@@ -243,19 +256,20 @@ If the message is `Some of these are not backups of your drive`, boxbackup didn'
 
 ### SSH keys
 
-An SSH key lets someone log in to the online storage without a password, and a new password doesn't change that. This guide never uses one.
+An SSH key lets someone log in to the online storage without a password, and a new password doesn't change that. This guide never uses one. While one is there, boxbackup doesn't set up or make a backup. Restoring still works.
 
 - **You added it yourself**, for something else: move that use to a different account, then run `boxbackup keys` and type `DISABLE`.
-- **You didn't:** someone has had your password. [Lock someone out](#lock-someone-out).
+- **It is there at the first setup**, in storage you have only just ordered: run `boxbackup keys` and type `DISABLE`. Then run `boxbackup start` again.
+- **None of these:** someone has had your password. [Lock someone out](#lock-someone-out).
 
-`boxbackup keys` looks in the folder `.ssh` of your Storagebox, where the server looks for them. The keys are renamed, not deleted.
+`boxbackup keys` looks in the folder `.ssh` of your Storagebox, where the server looks for them. It looks for files whose names start with `authorized_keys` and leaves all others alone. The keys are renamed, not deleted. Someone who is already connected stays connected, which is why [Lock someone out](#lock-someone-out) has more steps than this.
 
 ### Inventory does not match
 
 The value you entered doesn't belong to the records it was compared with. Nothing was changed.
 
 1. Compare it with the last value you saved. Setup and every backup make a new one. For `boxbackup recover`, use the value whose first eight characters are in the file's name.
-2. If you didn't save the value of the last backup, enter the one before it. boxbackup accepts it, lists the last backup and asks whether it is yours. Type `MINE` only if it is in your paper record, or if that backup was interrupted.
+2. If you didn't save the value of the last backup, or if that backup was interrupted, run `boxbackup backup` and enter the value before it. Only this command accepts it. It lists the last backup and asks whether it is yours. Type `MINE` only if it is in your paper record, or if that backup was interrupted. Then save the new value and use it from now on.
 3. If neither works, something else may have changed the records on this Mac. The backup itself is not affected. Set the records aside:
 
    ```sh
@@ -301,13 +315,28 @@ The backup was saved, but without the files listed. The full list is in `~/.boxb
 
 If you can't explain every line, don't rely on this copy and don't delete an older one. Quit apps that use the drive, run `boxbackup backup`, restore again and compare again. For a drive you copied in Finder, copy the missing items again and compare again.
 
-It ignores `.DS_Store` files, the folders macOS manages at the top of a drive, permissions and creation dates.
+It ignores `.DS_Store` files, the folders macOS manages at the top of a drive, permissions, creation dates, and modification dates that differ by up to two seconds. If the drive with the originals has another format than APFS, it also leaves out files starting with `._` in which macOS keeps tags, and says how many. It compares the tags themselves.
+
+### Not an offline copy
+
+`boxbackup compare --offline` accepts a copy only if it survives the loss of the drive you back up. Nothing was changed.
+
+- **`Both are on the same physical drive`:** they are two parts of one drive and would break or get lost together. Restore to a different drive.
+- **`One of these is a disk image`:** a disk image is only a file on some other drive. Restore to a drive of its own.
+- **`macOS doesn't say which device holds this drive`:** eject both drives, connect each one directly to the Mac and try again. If the message stays, use another drive.
+- **`is not APFS (Encrypted)` or `is not an external drive`:** [erase an empty drive](README.md#erase-a-drive-and-encrypt-it) as described and restore to it.
+- **`Give the whole drive for the originals`:** type only the drive's name for the originals, and the drive's name, `/` and the `Restored-…` folder for the copy.
 
 ### Damaged backup
 
 Something stored online is no longer what your Mac sent, or is missing.
 
-1. Write down the message and the date. Then run `boxbackup check` again. It reads everything again. If it reaches `FULL CHECK COMPLETE`, everything stored is intact now, and a bad connection was the likely cause. If it happens more than once, treat it as damage.
+1. Write down the message and the date. Then read everything again with the command below. If it reaches `DATA CHECKED`, everything stored is intact now, and a bad connection was the likely cause. Run `boxbackup backup` and then `boxbackup check`. If it happens more than once, treat it as damage.
+
+   ```sh
+   boxbackup check --data-only
+   ```
+
 2. If it fails again, don't delete anything. Your drive and `Second Copy` still have your files.
 3. If you need files from the backup, run `boxbackup restore`. It restores everything that isn't damaged and lists the rest. It can try each damaged piece for 15 minutes before it continues. For the rest, see [If the online backup is gone](#if-the-online-backup-is-gone).
 4. [Start a new backup](#start-a-new-backup).
@@ -327,6 +356,17 @@ mv ~/.boxbackup ~/boxbackup-old-$(date +%Y-%m-%d-%H%M%S)
 ```
 
 Then continue as in step 4 of [Use a new Mac](#use-a-new-mac).
+
+### Offline edition
+
+This Mac has the records of the offline edition of boxbackup, which was here for a while in December 2026. Its backup is on a drive named `Vault`. This edition can't open it. Nothing was changed.
+
+- **To get files from `Vault`**, use [the offline edition](https://github.com/polarkodiak/backup/tree/29ea20ada9b54302bc1331641e66d8e82d6c5a68) and its recovery page.
+- **To set up an online backup instead**, set the records aside. Then follow the [guide](README.md) from step 3. Keep `Vault` and its sheets until the new backup has passed step 8.
+
+  ```sh
+  mv ~/.boxbackup ~/boxbackup-old-$(date +%Y-%m-%d-%H%M%S)
+  ```
 
 ## Restore without boxbackup
 
