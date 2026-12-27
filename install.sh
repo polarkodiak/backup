@@ -14,7 +14,7 @@ SUM_RESTIC_DOWNLOAD=0962c515acd9fb6937a658e9d8505200f72a6a0c6a2d334c0290b8002377
 SUM_RCLONE_DOWNLOAD=f8a11796fca19cf93e8f2ea9975c63ce976b48975af3f3ccf734441479eac292
 SUM_RESTIC=9263cc41641f056b32a09ac133974bed8359d3310d2f42f9e9e46b19760d80bf
 SUM_RCLONE=51a57a38e5f45fab1ab3e0b90f97674b3d66180719bc89018ace9b99d78761f5
-SUM_RRBACKUP=50fbb9b7d0c1b97807ad22ef90d4161134384a0392576178dff2d5307590c624
+SUM_RRBACKUP=e564ac113bb26e1f0fd1f602b08f3a9e7272df6ef26112b499cab5d2d5b639b1
 
 stop() { printf '\nSTOP: %s\n' "$1" >&2; exit 1; }
 matches() { [ "$(shasum -a 256 "$2" | cut -d ' ' -f 1)" = "$1" ] || stop "$3 is not the expected file. Nothing was started. Download this guide again."; }

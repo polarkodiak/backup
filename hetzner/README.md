@@ -60,7 +60,7 @@ Do the steps in order and finish each one before starting the next. If you see s
 5. Check the installer. The answer must be exactly `install.sh: OK`. If it isn't, stop, delete the folder and the ZIP, and download again. This detects a damaged download. If someone you trust, such as an auditor, gave you the installer's SHA-256 separately, it must also be the same as the one in this command.
 
    ```sh
-   echo "8183e1c8e1caabf7de2db65642f5765f9ebc238953abb462edba392379f5a684  install.sh" | shasum -a 256 -c
+   echo "31371bf89a498189bf9ef2771f8b419f7f87b2b325a8acbae150b159c1554608  install.sh" | shasum -a 256 -c
    ```
 
 6. Install. Type your Mac login password when asked. Nothing appears as you type.
@@ -311,7 +311,20 @@ The old copy stays until the new one has proven itself. Never delete it first, e
 3. Connect and unlock `Second Copy`. If it has too little space for another full copy, stop. Use a larger empty drive, or an additional one, [erased and encrypted](#erase-a-drive-and-encrypt-it) with the **Copy** password.
 4. Restore everything and compare it, as in points 2 to 5 of [step 8](#step-8-prove-that-you-can-restore). You need `RESTORE COMPLETE` and then `SAME`.
 5. Open several files of every kind in the new folder, old ones and new ones. `SAME` means that the copy matches your drive. It can't tell whether the files on your drive are still good.
-6. Only now delete the oldest `Restored-…` folder, and only if you need the space. It holds older versions of files that you have changed or deleted since. Once it is gone, those are only at Hetzner, and nothing brings them back if Hetzner loses them. To be safe, keep one folder from each year, on an additional drive if necessary.
+6. Keep the older `Restored-…` folders. They hold older versions of your files, and files that you have deleted since. Otherwise those are only at Hetzner, and nothing brings them back if Hetzner loses them. When the drive is full, use an additional one, [erased and encrypted](#erase-a-drive-and-encrypt-it) with the **Copy** password.
+
+   If you must delete an older folder anyway, first list what exists only there:
+
+   ```sh
+   rrbackup compare
+   ```
+
+   - For the originals, type the older folder, for example `Second Copy/Restored-ab12cd34`. For the copy, type the new one in the same way.
+   - `DIFFERENT` is normal here. The full list is in the file that it names.
+   - `missing in the copy` means that the new folder doesn't have this file or folder at the same place. `different contents` means that the older folder has another version of the file.
+   - Copy everything on the list that you may still need to a new folder on an encrypted drive that you keep unplugged. Open the files there. Only then delete the older folder.
+
+   A file that you made and deleted again between two offline copies is in neither of them. It is only at Hetzner. If that matters to you, renew the offline copy more often.
 7. Eject and unplug the drive.
 
 ### Update the tools
@@ -330,7 +343,7 @@ sudo /Library/RRBackup/tools/rclone selfupdate
 rrbackup list
 ```
 
-To update rrbackup itself, repeat [step 2](#step-2-install-rrbackup) with a new download. That also puts back the restic and rclone versions listed in the installer, so run the commands above afterwards. Your records and your backup stay as they are. Don't run `rrbackup start` again.
+To update rrbackup itself, repeat [step 2](#step-2-install-rrbackup) with a new download. If an auditor gives you the SHA-256 of the installer, ask for the one of the new version. Afterwards, copy the new `backup-main` folder to `Second Copy`, as in point 8 of [step 8](#step-8-prove-that-you-can-restore). The update also puts back the restic and rclone versions listed in the installer, so run the commands above afterwards. Your records and your backup stay as they are. Don't run `rrbackup start` again.
 
 ### What is not backed up
 

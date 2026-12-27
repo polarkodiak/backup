@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 import traceback
+import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import docs
@@ -682,6 +683,21 @@ def comparing(c):
     shutil.move(c.source / "Trips/._not a companion", c.work / "aside")
     c.run("compare", ("the originals: ", target), ("the copy: ", c.source.name), has="SAME. ", lacks="only in the copy")
     shutil.move(c.work / "aside", c.source / "Trips/._not a companion")
+    # Two offline copies on one drive. The guide uses this to show what exists only in the older one.
+    older, newer = c.spare / "Restored-older", c.spare / "Restored-newer"
+    for folder in (older, newer):
+        (folder / "Trips").mkdir(parents=True)
+        (folder / "same.txt").write_text("same")
+        (folder / "letter.txt").write_text(folder.name)
+    (older / "Trips/deleted since.jpg").write_text("only here")
+    (newer / "added since.jpg").write_text("only here")
+    for folder in (older, newer):
+        for path in (folder / "same.txt", folder / "letter.txt", folder / "Trips"):
+            os.utime(path, (1e9, 1e9))
+    c.run("compare", ("the originals: ", f"{c.spare.name}/{older.name}"), ("the copy: ", f"{c.spare.name}/{newer.name}"),
+          status=3, has=("DIFFERENT. Found 3 ", "Trips/deleted since.jpg", "different contents: ", "The full list is in"))
+    full = (c.home / ".rrbackup/differences.txt").read_text()
+    assert "missing in the copy: " in full and "deleted since.jpg" in full and "letter.txt" in full, full
     # At the top of a drive macOS manages these folders. Anywhere else they are ordinary ones.
     kept = copy / "Trips/.TemporaryItems"
     kept.rename(copy / "aside")
@@ -887,7 +903,7 @@ def guide_commands(c):
     clean, = [body for _, body in everything if body.startswith("env -i")]
     manual = [body for language, body in everything if language == "zsh"]
     assert len(manual) == 4
-    chosen, target = c.state()["snapshots"][-1]["id"], str(c.spare.parent) + "/"
+    chosen, target, records = c.state()["snapshots"][-1]["id"], str(c.spare.parent) + "/", c.records
     c.forget_mac()
     settings = dict(c.env(), RCLONE_CONFIG_STORAGE_TYPE="local", RESTIC_REPOSITORY="elsewhere", RESTIC_PASSWORD="wrong")
     zsh = Terminal([shutil.which("zsh"), "-f", "-i"], settings)
@@ -917,21 +933,44 @@ def guide_commands(c):
     paste(manual[1], *[(f"{n} password: ", c.pw[n]) for n in ("Access", "Crypt", "Salt")], result="% ")
     restic = ("password for repository: ", c.pw["Restic"])
     paste(manual[2], restic, result=chosen[:8])
-    what = ("Backup ID: ", chosen[:8]), ("Path in the backup: ", str(c.source))
+    what, sure = (("Backup ID: ", chosen[:8]), ("Path in the backup: ", str(c.source))), "type RESTORE: "
+    if not MAC:
+        # What macOS says about a drive. The ID can change while files are restored.
+        paste('diskutil() { print -r -- "$3"; }', result="% ")
+        paste('plutil() { local p; [[ "$6" == - ]] || { sed -n "s/.*\\"$2\\": \\"\\([^\\"]*\\).*/\\1/p" "$6"; return; }; '
+              'read -r p; [[ -d "$p" ]] || return 1; case $2 in MountPoint) print -r -- "$p";; Internal) print false;; '
+              'FilesystemType) print apfs;; FileVault) print $ENCRYPTED;; '
+              'VolumeUUID) if [[ -n "$SWAPPED" && -n "$(print -r -- "$p"/Restored-*(N))" ]]; then print ${(l:36::0:):-}; '
+              'else cat "${p:h}/.${p:t}"; fi;; esac; }', result="% ")
+        paste("ENCRYPTED=false", result="% ")
+
+    def nothing(name, *replies, says):
+        paste(manual[3], *what, ("Drive to restore to: ", name), *replies, result=says)
+        zsh.expect("verified: NO")
+        paste("echo nothing-asked", result="\nnothing-asked")
+        assert not [path for drive in (c.source, c.spare, plain) for path in drive.glob("Restored-*")]
     # Nothing is restored to a drive that isn't there or isn't encrypted.
     plain = c.volumes.plain if MAC else c.spare
-    if not MAC:
-        paste('diskutil() { print -r -- "$3"; }', result="% ")
-        paste('plutil() { local p; read -r p; [[ -d "$p" ]] || return 1; case $2 in MountPoint) print -r -- "$p";; '
-              'Internal) print false;; FilesystemType) print apfs;; FileVault) print $ENCRYPTED;; esac; }', result="% ")
-        paste("ENCRYPTED=false", result="% ")
     for name in ("Not Connected", plain.name, c.spare.name + "/inside", ".."):
-        paste(manual[3], *what, ("Drive to restore to: ", name), result="drive: NO, nothing is restored")
-        paste("echo nothing-asked", result="\nnothing-asked")
-    assert not [*c.spare.glob("Restored-*"), *plain.glob("Restored-*")]
+        nothing(name, says="Not an encrypted external drive: ")
     if not MAC:
         paste("ENCRYPTED=true", result="% ")
-    paste(manual[3], *what, ("Drive to restore to: ", c.spare.name), restic, result="Summary: Restored")
+    # Without records the person decides. With them, the drive with the originals is refused.
+    for reply in ("", "yes", "restore"):
+        nothing(c.source.name, (sure, reply), says="Restored and ")
+    (c.home / ".rrbackup").mkdir(mode=0o700)
+    shutil.copy2(records, c.home / ".rrbackup/state.json")
+    nothing(c.source.name, says="This is the drive you back up: ")
+    if not MAC:
+        # Another drive takes the place of the chosen one while files are restored.
+        paste("SWAPPED=yes", result="% ")
+        paste(manual[3], *what, ("Drive to restore to: ", c.spare.name), (sure, "RESTORE"), restic, result="Summary: Restored")
+        zsh.expect("Restored and verified: NO")
+        paste("SWAPPED=", result="% ")
+        other, = c.spare.glob("Restored-*")
+        shutil.rmtree(other)
+    paste(manual[3], *what, ("Drive to restore to: ", c.spare.name), (sure, "RESTORE"), restic, result="Summary: Restored")
+    zsh.expect("Restored and verified: yes")
     zsh.expect("% ")
     paste("exit", result="% ")
     paste("echo left:$RCLONE_CONFIG_SECRET_TYPE:", result="left::")
@@ -1075,11 +1114,11 @@ class FakeVolumes:
     def make(self, name, case_sensitive=False):
         path = self.base / name
         path.mkdir()
-        (self.base / ("." + name)).write_text(secrets.token_hex(8))
+        (self.base / ("." + name)).write_text(str(uuid.uuid4()).upper())
         return path
 
     def replace(self, case):
-        (self.base / ("." + case.source.name)).write_text(secrets.token_hex(8))
+        (self.base / ("." + case.source.name)).write_text(str(uuid.uuid4()).upper())
 
     def remove(self, drive):
         pass

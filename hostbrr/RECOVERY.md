@@ -416,16 +416,23 @@ You need the paper sheets and an encrypted drive to restore to. In Disk Utility,
    read -r "FROM?Path in the backup: "
    read -r "TO?Drive to restore to: "
    about() { diskutil info -plist "/Volumes/$TO" | plutil -extract "$1" raw -o - - 2>/dev/null; }
-   SAFE=
-   [[ "/Volumes/$TO" -ef "$(about MountPoint)" && "$(about Internal) $(about FilesystemType) $(about FileVault)" == "false apfs true" ]] && SAFE=yes
-   echo "Encrypted external drive: ${SAFE:-NO, nothing is restored}"
-   [[ -n "$VERIFIED" && -n "$SAFE" && -n "$SID" && -n "$FROM" ]] && DEST=$(mktemp -d "/Volumes/$TO/Restored-XXXXXXXX") &&
-     restic -r rclone:secret:restic restore "$SID:$FROM" --no-lock --verify --exclude-xattr com.apple.macl --exclude-xattr com.apple.provenance --overwrite never --target "$DEST"
+   drive() { [[ "/Volumes/$TO" -ef "$(about MountPoint)" && "$(about Internal) $(about FilesystemType) $(about FileVault)" == "false apfs true" ]] && about VolumeUUID; }
+   SURE= DONE= DRIVE=$(drive)
+   SOURCE=$(plutil -extract uuid raw -o - "$HOME/.rrbackup/state.json" 2>/dev/null)
+   if (( ${#DRIVE} != 36 )); then echo "Not an encrypted external drive: $TO"
+   elif [[ "$DRIVE" == "$SOURCE" ]]; then echo "This is the drive you back up: $TO"
+   else read -r "SURE?Restore to $TO, ID $DRIVE. If your originals are not on that drive, type RESTORE: "; fi
+   [[ -n "$VERIFIED" && "$SURE" == RESTORE && -n "$SID" && -n "$FROM" && "$(drive)" == "$DRIVE" ]] && DEST=$(mktemp -d "/Volumes/$TO/Restored-XXXXXXXX") &&
+     restic -r rclone:secret:restic restore "$SID:$FROM" --no-lock --verify --exclude-xattr com.apple.macl --exclude-xattr com.apple.provenance --overwrite never --target "$DEST" &&
+     [[ "$(drive)" == "$DRIVE" ]] && DONE=yes
+   echo "Restored and verified: ${DONE:-NO}"
    ```
 
-   If it says `Encrypted external drive: NO`, nothing is restored. Compare the name with the one in Finder, and check in Disk Utility that the drive is external, connected, unlocked and APFS (Encrypted). Then paste the block again.
+   - `Not an encrypted external drive`: nothing was restored. Compare the name with the one in Finder, and check in Disk Utility that the drive is external, connected, unlocked and APFS (Encrypted). Then paste the block again.
+   - `This is the drive you back up`: nothing was restored. Use a different drive. This Mac can only tell if it still has its records. Otherwise make sure yourself before you type `RESTORE`.
+   - `Restored and verified: NO` after files were restored: don't rely on that folder. Read the message above it, check that the drive is still connected and paste the block again. It makes a new folder.
 
-7. After `Summary: Restored`, open the new folder on that drive. Then leave the clean shell, which forgets the passwords, and close the Terminal window.
+7. After `Restored and verified: yes`, open the new folder on that drive. Then leave the clean shell, which forgets the passwords, and close the Terminal window.
 
    ```sh
    exit

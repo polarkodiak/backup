@@ -1120,7 +1120,7 @@ def check(resume=False, data_only=False):
                    "is making a backup. Then run: rrbackup check" + " --data-only" * data_only)
     if data_only:
         path.unlink()
-        print("\nDATA CHECKED. What is stored can be read. This doesn't prove that no backup is missing.")
+        print("\nDATA CHECKED. Everything stored was intact when it was read. This doesn't prove that no backup is missing.")
         return
     write_private(ROOT / "checked.txt", min(days.values()).encode())
     path.unlink()
@@ -1132,8 +1132,8 @@ def check(resume=False, data_only=False):
         print("\nCHECK FINISHED IN SEVERAL RUNS. Each part was intact on the day shown above or read just now.\n"
               "Parts read earlier were not read again. Before you delete any older copy, run: rrbackup check")
     else:
-        print("\nFULL CHECK COMPLETE. Everything stored online was downloaded in this run and is intact,\n"
-              "and no backup in this Mac's records is missing.")
+        print("\nFULL CHECK COMPLETE. Everything stored online was downloaded in this run and was intact when it\n"
+              "was read, and no backup in this Mac's records is missing.")
 
 
 def reconnect():
