@@ -370,7 +370,7 @@ Then continue as in step 4 of [Use a new Mac](#use-a-new-mac).
 
 This Mac has the records of the offline edition of boxbackup, which was here for a while in December 2026. Its backup is on a drive named `Vault`. This edition can't open it. Nothing was changed.
 
-- **To get files from `Vault`**, use [the offline edition](https://github.com/polarkodiak/backup/tree/29ea20ada9b54302bc1331641e66d8e82d6c5a68) and its recovery page.
+- **To get files from `Vault`**, use [the offline edition](https://github.com/polarkodiak/backup/tree/6ba7ba6c730088be27b12e3c3338d8cf91c48ae4) and its recovery page.
 - **To set up an online backup instead**, set the records aside. Then follow the [guide](README.md) from step 3. Keep `Vault` and its sheets until the new backup has passed step 8.
 
   ```sh
