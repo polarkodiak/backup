@@ -18,6 +18,7 @@ import sys
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import guide
 import refusals
 from model import HETZNER, HOSTBRR, b
 from refusals import SOURCE, case
@@ -26,7 +27,7 @@ TREE = ast.parse(SOURCE)
 
 # Records ----------------------------------------------------------------------------
 
-DONE = re.compile("BACKUP COMPLETE|FULL CHECK COMPLETE|RESTORE COMPLETE|SETUP COMPLETE")
+DONE = re.compile("BACKUP COMPLETE|FULL CHECK COMPLETE|RESTORE COMPLETE|SETUP COMPLETE|FINISHED IN SEVERAL RUNS")
 
 
 def gone(w, *which):
@@ -78,17 +79,26 @@ TAMPERING = {
 PLACES = ("state.json", "shown.json", "showing.json", "before.json", "set aside", "another inventory")
 
 
+# Every command that says something about the backups online, with answers for all that it can ask. There is no other list
+# of what is tried below, and nothing is left out: a command that can't work in some situation has to say so.
+LOOKING = ("list", "find", "restore", "restore --salvage", "rescue", "recover", "reconnect", "check --data-only", "check", "backup", "backup, stopping")
+# These say nothing about them.
+NOT_LOOKING = {"passwords", "start", "records", "compare", "keys"}
+
+
 def every_record():
     """Restoring stays possible. But nothing may be called complete, and no backup may be offered by itself, if any record
-    at hand knows more than the online backup shows. And nothing may be said about it if there is no reason."""
-    count = 0
+    at hand knows more than the online backup shows. And nothing may be said about it if there is no reason.
+    Whatever a command does, everything at hand still knows as much afterwards."""
+    assert {re.split("[ ,]", text)[0] for text in LOOKING} | NOT_LOOKING == set(b.COMMANDS), "A command is in neither list"
+    count, finished = 0, set()
     for tampering, act in TAMPERING.items():
         for place in PLACES:
-            for current in ("none", "as online"):
-                if place == "state.json" and current != "none":
-                    continue
+            for current in ("none", "as online", "everything"):
+                if (place == "state.json") != (current == "everything"):
+                    continue  # Then this Mac's own records are the ones that know everything.
                 with case(backups=3) as w:
-                    full, value = (w.mac.root / "state.json").read_bytes(), w.mac.values[-1]
+                    full = (w.mac.root / "state.json").read_bytes()
                     act(w)
                     here = w.online.there()
                     w.snapshots = {"one": copy.deepcopy(w.online)}
@@ -98,43 +108,53 @@ def every_record():
                     shelf = w.volumes / "Records"
                     (shelf / "Inventory-2026-12-01-1200-00000000.json").write_bytes(fitting)
                     file = dict(file=str(shelf / "Inventory-2026-12-01-1200-00000000.json"), with_it=b.digest(fitting), adopt="ADOPT")
-                    for text in ("list", "find", "restore", "restore --salvage", "rescue", "recover", "reconnect", "check --data-only", "backup", "check"):
+                    own = {"none": None, "as online": fitting, "everything": full}[current]
+                    for text, value in [(text, value) for text in LOOKING for value in ((fitting, full) if text.startswith(("backup", "check")) else (full,))]:
                         shutil.rmtree(w.mac.root.parent)
                         shutil.rmtree(w.spare)
                         w.spare.mkdir()
                         w.mac.root.mkdir(parents=True, mode=0o700)
-                        if current == "as online" or place == "state.json":
-                            (w.mac.root / "state.json").write_bytes(full if place == "state.json" else fitting)
+                        if own:
+                            b.write_private(w.mac.root / "state.json", own)
                         if place == "another inventory":
                             (shelf / "Inventory-2026-12-02-1200-11111111.json").write_bytes(full)
                         else:
                             keeper = w.mac.root.with_name("rrbackup-old-2026-12-24-120000") if place == "set aside" else w.mac.root
                             keeper.mkdir(exist_ok=True, mode=0o700)
-                            (keeper / ("state.json" if place == "set aside" else place)).write_bytes(full)
-                        needs = place == "state.json" or current != "none"
-                        if text in ("backup", "check") and (place != "state.json" or not needs):
-                            continue  # These go by the records that the person's value proves, and stop at any difference.
-                        if text == "reconnect" and needs or place == "another inventory" and text != "recover":
-                            continue
-                        if text == "recover" and here != {item["id"]: (item["status_id"], item["unread"]) for item in json.loads(fitting)["snapshots"]}:
-                            continue
-                        online = copy.deepcopy(w.online)
-                        output, status, _ = w.command(w.mac, text, value=value, matches="MATCHES", main="u123456", pattern="two.txt",
-                                                      number="1", **file if text == "recover" else {})
-                        where = f"{text}: {tampering} missing, known from {place}, records {current}\n{output}"
+                            b.write_private(keeper / ("state.json" if place == "set aside" else place), full)
+                        online, facts = copy.deepcopy(w.online), w.mac.facts(state["repository"], shelf if text == "recover" else None)
+                        command, _, stopping = text.partition(", ")
+                        output, status, _ = w.command(w.mac, command, value=b.digest(value), matches="MATCHES", main="u123456", pattern="two.txt",
+                                                      number="1", mine="MINE", anyway="" if stopping else "ANYWAY", **file if text == "recover" else {})
+                        where = f"{text}: {tampering} missing, known from {place}, records {current}, value of {'everything' if value == full else 'what is online'}\n{output}"
                         count += 1
-                        if tampering == "nothing":
-                            assert not status and "WARNING" not in output and ("COMPLETE" in output or text not in ("restore", "backup", "check")), where
-                            assert w.offered == (needs and text in ("restore", "restore --salvage", "rescue") or text == "recover"), where
-                        else:
+                        finished |= set(re.findall("BACKED UP, BUT|DATA CHECKED, BUT|RESTORED, BUT|DATA CHECKED\\.|BACKUP COMPLETE|FULL CHECK COMPLETE|RESTORE COMPLETE|"
+                                                   "RECONNECTED|continues the backup", output))
+                        known = w.mac.facts(state["repository"])
+                        forgotten = {fact for fact in facts if fact not in known and not (text == "recover" and "continues the" not in output)}
+                        assert not {fact for fact in forgotten if fact[1] or fact[0] not in {sid for sid, *_ in known}}, "Forgotten: " + where
+                        assert "something unexpected" not in output, where
+                        # What this command needs before it can say anything about the backups.
+                        fits = here == {item["id"]: (item["status_id"], item["unread"]) for item in json.loads(fitting)["snapshots"]}
+                        refused = {"backup": not own or b.digest(value) != b.digest(own) and "from before the last backup" not in output,
+                                   "check": not own or value != own, "reconnect": bool(own), "recover": not fits}.get(command)
+                        if refused:
+                            assert status and "STOP" in output and not DONE.search(output) and not w.offered, where
+                            assert command == "recover" or "has no backup set up" in output or "already has a backup" in output or "not the SHA-256" in output, where
+                        elif tampering == "nothing":
+                            assert not status and "WARNING" not in output and ("COMPLETE" in output or command not in ("restore", "backup", "check")), where
+                            assert w.offered == (bool(own) and command in ("restore", "restore --salvage", "rescue") or command == "recover"), where
+                        elif place != "another inventory" or text == "recover":  # Otherwise nothing on this Mac knows it. SECURITY.md says so.
                             assert "WARNING" in output or "STOP" in output, where
-                            assert not DONE.search(output), where
+                            assert not DONE.search(output) and "SELECTED FILES" not in output, where
                             assert "continues the backup" not in output or output.index("Other records know") < output.index("continues the"), where
                             assert not w.offered, where
-                            assert text not in ("backup", "check") or status and "STOP" in output, where
+                            assert command not in ("backup", "check") or status, where
+                            assert not stopping or "STOP" in output and w.online.rows == online.rows, where
                             assert "RECONNECTED" not in output or output.index("WARNING") < output.index("RECONNECTED"), where
                         w.online = online
-    return f"{count} combinations of a command, what disappeared, and what still knows it"
+    assert len(finished) == 9, f"No combination ends with some of the results: {finished}"
+    return f"{count:,} combinations of a command, what disappeared, and what still knows it"
 
 
 # Passwords --------------------------------------------------------------------------
@@ -175,6 +195,14 @@ def prepared(which):
             answers.update(file=str(path), with_it=value, adopt="ADOPT")
             shutil.rmtree(w.mac.root)
             w.mac.root.mkdir(mode=0o700)
+        if which == "backup, other records":
+            older = w.mac.root.with_name("rrbackup-old-2026-12-24-120000")
+            older.mkdir(mode=0o700)
+            shutil.copy(w.mac.root / "state.json", older / "state.json")
+            gone(w, -1)
+            raw = b.packed(dict(w.mac.state(), snapshots=[b.entry(row) for row in w.online_rows()]))
+            b.write_private(w.mac.root / "state.json", raw)
+            answers.update(value=b.digest(raw), anyway="ANYWAY")
         if which == "restore, newest not complete":
             w.online.rows.pop(w.online.notes(w.online.ever[-1])[0])
         if text == "rescue":
@@ -190,7 +218,7 @@ def prepared(which):
         yield w, text, answers
 
 
-SITUATIONS = ("start", "backup", "records", "list, no records", "find", "find, no records", "check", "restore", "restore, no records",
+SITUATIONS = ("start", "backup", "backup, other records", "records", "list, no records", "find", "find, no records", "check", "restore", "restore, no records",
               "restore, newest not complete", "recover", "reconnect", "rescue", "keys", "keys at HostBrr", "compare", "compare --offline")
 
 
@@ -275,7 +303,7 @@ def every_password():
 # sentence weren't true. So nobody can add such a sentence, or change one, without thinking about how it is tested.
 CALMING = re.compile(r"\b(COMPLETE|COMPLETE\.|VERIFIED|CHECKED|FINISHED|SAME|SAVED|RESTORED|RECONNECTED|NO SSH KEYS|verified|[Cc]onfirmed|untouched|"
                      r"not affected|Nothing (?:was (?!restored)|already)|No password was|is empty|erased from|came from|intact|is there|(?:was|were) compared|"
-                     r"changes no|always|can't open|only from|now continues|is recorded|no backup in|on a different|matched|is set up|"
+                     r"changes no|always|can't open|only from|now continues|is recorded|no backup in|changed none|changes none|on a different|matched|is set up|"
                      r"were renamed|passwords are enough|You can still|have the same|and no others|proves)\b")
 ASSURANCES = {
     "Nothing was changed": "model.Story.act",
@@ -292,12 +320,15 @@ ASSURANCES = {
     "it matched": "refusals.setup",
     "This Mac is set up": "refusals.words",
     "It is recorded now": "refusals.words",
-    "Your older backups are untouched": "model.judge",
+    "This backup changed none of your older ones": "model.judge",
+    "A new backup changes none of the older ones": "model.judge",
     "BACKUP COMPLETE": "model.judge",
     "NOT CONFIRMED": "refusals.words",
     "You can still restore from the others": "matrix.every_record",
     "the passwords are enough": "matrix.every_record",
     "RESTORE COMPLETE": "model.judge",
+    "SELECTED FILES RESTORED": "model.judge",
+    "Each of them came from the online backup and was compared with it": "scenarios.damaged",
     "RESTORED WITH COPIES KEPT ON THIS MAC": "model.judge",
     "RESTORED, BUT FILES MAY BE MISSING": "model.judge",
     "came from the online backup and was compared with it": "scenarios.stored_files",
@@ -305,6 +336,8 @@ ASSURANCES = {
     "DATA CHECKED": "model.judge",
     "CHECK FINISHED IN SEVERAL RUNS": "model.judge",
     "FULL CHECK COMPLETE": "model.judge",
+    "DATA CHECKED, BUT BACKUPS ARE MISSING OR CHANGED": "model.judge",
+    "other records on this Mac know more than your value proves": "scenarios.older_records",
     "was intact": "scenarios.stored_files",
     "no backup in this Mac's records is missing": "model.judge",
     "It doesn't prove that no backup": "refusals.words",
@@ -346,16 +379,106 @@ def every_assurance():
                 unknown.append(sentence)
     assert not unknown, "No test is named for these:\n" + "\n".join(unknown)
     assert used == set(ASSURANCES), f"The program no longer says: {set(ASSURANCES) - used}"
-    here = Path(__file__).resolve().parent
-    for words, test in ASSURANCES.items():
-        module, _, name = test.partition(".")
-        source = (here / (module + ".py")).read_text()
-        assert re.search(rf"^ *def {name.rpartition('.')[2]}\(", source, re.M), f"There is no test {test}"
-        assert name in {part.__name__ for part in refusals.CASES} or module != "refusals", f"{test} never runs"
+    named_tests(ASSURANCES)
     return f"{len(ASSURANCES)} assurances, each with the test that would show if one weren't true"
 
 
-TESTS = (every_record, every_question, every_password, every_assurance)
+def named_tests(named):
+    """Every test that is named for something exists and runs."""
+    here = Path(__file__).resolve().parent
+    for words, test in named.items():
+        module, _, name = test.partition(".")
+        source = (here / (module + ".py")).read_text()
+        assert re.search(rf"^ *def {name.rpartition('.')[2]}\(", source, re.M), f"There is no test {test}"
+        assert name in {part.__name__ for part in refusals.CASES} | {"case"} or module != "refusals", f"{test} never runs"
+
+
+# What the guides and SECURITY.md say that something proves, with the test that would fail if it weren't so. Once, a guide said
+# that a restore of one folder shows that everything is still online, and no test had looked at that sentence.
+CLAIM = re.compile(r"\b(means? that|prove[sn]?(?! nothing)|shows? (that|whether)|is enough|never (deletes|changes|says)|can't (delete|replace)|nobody can|detects|can notice"
+                   r"|always goes|every file (is|in|could)|compares every|only (means|proves)|[Nn]othing was (sent|changed|restored))\b")
+LIMIT = re.compile(r"\b(nothing|doesn't|can't|didn't|did not|not yet|until|If|To)\b[^.;:]*$")
+OUTSIDE = "not about rrbackup: "
+CLAIMS = {
+    "so restic can't delete or replace backup data": "scenarios.protected",
+    "rrbackup can't delete or replace backup data": "scenarios.protected",
+    "can notice a deleted backup only if the note about it is still there": "scenarios.attacked",
+    "proves the whole list and the notes": "scenarios.changed_inventory",
+    "so they never make anything count as complete": "matrix.every_record",
+    "`rrbackup check` first proves that no backup is missing": "matrix.every_record",
+    "detects files that were added or removed meanwhile": "refusals.checking",
+    "never says that a check is complete": "matrix.every_record",
+    "`rrbackup compare --offline` compares every file": "model.judge",
+    "is the only copy that someone with your storage password can't delete": OUTSIDE + "the drive is unplugged",
+    "`sh install.sh --check` proves that a stored copy is complete and unchanged": "docs.check_folder",
+    "`sh install.sh --replace` always goes back": "mac.updates",
+    "It proves that no backup was removed or added since you saved it": "scenarios.changed_inventory",
+    "It also fails if the program gives an assurance": "matrix.every_assurance",
+    "it checks that nothing was changed": "refusals.case",
+    "Whether every file could be read is stored with each backup": "scenarios.unread",
+    "Typing from paper proves that your handwriting works": "matrix.every_password",
+    "proves later that nobody changed the list": "scenarios.changed_inventory",
+    "A saved copy proves that no backup is missing": "scenarios.inventory_recovery",
+    "This proves that you saved it correctly": "scenarios.inventory_recovery",
+    "It proves that no backup is missing": "matrix.every_record",
+    "Hetzner never deletes manual snapshots by itself": OUTSIDE + "Hetzner's documentation says so",
+    "It means that every file is the same as on your drive": "model.judge",
+    "The comparison proves that the copy matches your drive": "model.judge",
+    "the first time is enough": "guide.stories",
+    "A restore always goes into a new folder": "model.act",
+    "Nothing was changed": "refusals.case",
+    "It never changes existing files or the backup": "model.act",
+    "`SAME` shows that nothing was forgotten": "model.judge",
+    "Without a network, nobody can go on controlling this Mac": OUTSIDE + "the Mac has no network",
+    "which proves that nobody changed it": "scenarios.changed_inventory",
+    "but a saved inventory also proves that no backup is missing": "scenarios.inventory_recovery",
+    "this whole backup was restored without errors, and everything for it is still stored online": "model.judge",
+    "these files came from the online backup without errors": "scenarios.damaged",
+    "`Unfinished-` means that the restore was interrupted": "scenarios.interrupted",
+    "The value you saved with it shows whether the folder is still the same": "scenarios.everything_lost",
+    "It means that the new drive has everything that is in this folder now": "scenarios.everything_lost",
+    "it proves the names and contents, but not the tags": "mac.tags",
+    "`NO DIFFERENCE` means that every file in this folder is on the new drive too": "by_hand.main",
+    "proves that the list of online backups is exactly the one you saved": "scenarios.changed_inventory",
+    "An older file with its own value only proves what existed back then": "scenarios.inventory_recovery",
+    "nobody can open the online backup or `Second Copy` any more": "scenarios.wrong_passwords",
+    "rrbackup never deletes old backups to make space": "scenarios.protected",
+    "rrbackup never deletes backups": "scenarios.protected",
+    "a note that says whether it is complete, and it never changes that note": "scenarios.protected",
+    "Nothing was sent": "matrix.every_question",
+    "The value you entered doesn't belong to the records it was compared with": "refusals.records",
+    "Each line shows what differs": "scenarios.comparing",
+    "survives the loss of the drive you back up": "refusals.drives",
+    "Restoring one small folder is enough": "refusals.another_mac",
+    "restoring one small folder is enough": "refusals.another_mac",
+    "every file could be read, the backup was stored, and a check with a sample": "model.judge",
+    "`INCOMPLETE` means that some files could not be read": "scenarios.guide_commands",
+    "nothing was restored": "scenarios.guide_commands",
+    "That line only means that everything in this backup was restored": "scenarios.guide_commands",
+    "Check that nobody can log in without your password": "scenarios.ssh_keys",
+    "which is enough for both": OUTSIDE + "HostBrr's offer says so",
+    "all data that is online now was intact when it was read": "scenarios.older_records",
+    "If it reaches `DATA CHECKED`, all data of your backups was intact": "refusals.checking",
+}
+
+
+def every_claim():
+    """See CLAIMS."""
+    root, used, unknown = Path(__file__).resolve().parents[1], set(), []
+    for page in sorted(root.rglob("*.md")):
+        for text in guide.sentences(page.read_text()):
+            for sentence in re.split(r"(?<=[.!?:])\**\s+", "" if text.startswith("RUN ") else re.sub(r"\]\([^)]*\)", "]", text)):
+                fitting = {words for words in CLAIMS if words in sentence}
+                used |= fitting
+                if not fitting and any(not LIMIT.search(sentence[:found.start()]) for found in CLAIM.finditer(sentence)):
+                    unknown.append(f"{page.relative_to(root)}: {sentence}")
+    assert not unknown, "No test is named for these:\n" + "\n".join(unknown)
+    assert used == set(CLAIMS), f"No page says any more: {set(CLAIMS) - used}"
+    named_tests({words: test for words, test in CLAIMS.items() if not test.startswith(OUTSIDE)})
+    return f"{len(CLAIMS)} things that the guides say something proves, each with its test"
+
+
+TESTS = (every_record, every_question, every_password, every_assurance, every_claim)
 
 
 def main():

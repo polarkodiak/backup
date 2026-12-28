@@ -283,6 +283,71 @@ def backing_up():
         assert out.getvalue().count(" more. The full list") == 1
 
 
+def disputed():
+    """Records that nothing proves know more than the ones that the person's value proves. They never stop anything for good,
+    but nothing is called complete then."""
+    def older(w, change):
+        """This Mac goes on with records that fit what is online. Those that were set aside know more."""
+        aside = w.mac.root.with_name("rrbackup-old-2026-12-24-120000")
+        w.mac.root.rename(aside)
+        w.mac.root.mkdir(mode=0o700)
+        change(w)
+        for path in aside.glob("*.json"):
+            if path.name != "state.json":
+                path.unlink()
+        raw = b.packed(dict(json.loads((aside / "state.json").read_text()), snapshots=[b.entry(row) for row in w.online_rows()]))
+        b.write_private(w.mac.root / "state.json", raw)
+        w.mac.values.append(b.digest(raw))
+        return aside
+
+    def deleted(w):
+        for sid in w.online.notes(w.online.ever[-1]) + [w.online.ever[-1]]:
+            del w.online.rows[sid]
+    for change, words in ((deleted, "missing from the online backup"), (lambda w: w.online.rows.pop(w.online.notes(w.online.ever[0])[0]), "changed or deleted")):
+        with case(backups=2) as w:
+            aside = older(w, change)
+            for answer in ("", "anyway", "yes"):
+                w.stops("backup", words, "Nothing was changed. See 'Backups are missing'", anyway=answer)
+            for text in ("check", "check --continue"):
+                if "--continue" in text:
+                    w.meanwhile["check"] = lambda: w.online.damaged.add("x")
+                    w.stops("check", words, "This part failed", unchanged=False)
+                    w.online.damaged.clear()
+                output = w.stops(text, words, "DATA CHECKED, BUT BACKUPS ARE MISSING OR CHANGED", status=3, unchanged=False)
+                assert ("Only 1 of 2 parts were read just now" in output) == ("--continue" in text) and "FINISHED" not in output, output
+                assert not [name for name in ("checked.txt", "check.json") if (w.mac.root / name).exists()]
+            w.unreadable = {"two.txt"}
+            output, status, _ = w.command(w.mac, "backup", value=w.mac.values[-1], anyway="ANYWAY")
+            assert status == 3 and all(text in output for text in (words, "\nINCOMPLETE. Backup ", "Older backups are missing or were changed")), output
+            w.unreadable = set()
+            output = w.stops("backup", words, "BACKED UP, BUT OLDER BACKUPS ARE MISSING OR CHANGED", status=3, unchanged=False, anyway="ANYWAY")
+            sid, number = w.online.ever[-1], len(w.online.drives())
+            assert f"Write this line in your record:\n  Backup {number}  " in output and f"ID {sid[:8]}\n" in output, output
+            # Another backup's records are no evidence, and neither is anything that isn't a list of backups.
+            state = json.loads((aside / "state.json").read_text())
+            for other in (dict(state, repository="e" * 64), dict(state, snapshots=[]), dict(state, format=9), [], None, "x"):
+                (aside / "state.json").write_text(json.dumps(other))
+                output = w.command(w.mac, "backup", value=w.mac.values[-1])[0]
+                assert "BACKUP COMPLETE" in output and "WARNING" not in output, output
+            (aside / "state.json").write_text("{")
+            assert "BACKUP COMPLETE" in w.command(w.mac, "backup", value=w.mac.values[-1])[0]
+            (aside / "state.json").unlink()
+            (aside / "state.json").mkdir()
+            assert "FULL CHECK COMPLETE" in w.command(w.mac, "check", value=w.mac.values[-1])[0]
+    # Only records that know more are kept, each once.
+    with case(backups=2) as w:
+        assert not list(w.mac.root.glob("kept-*"))
+        with patch.object(b, "ROOT", w.mac.root):
+            full = (w.mac.root / "state.json").read_bytes()
+            less = b.packed(dict(json.loads(full), snapshots=json.loads(full)["snapshots"][:-1]))
+            for name, count in (("shown.json", 1), ("showing.json", 1), ("shown.json", 1)):
+                b.replace_records(name, less)
+                b.replace_records(name, full)
+                kept = list(w.mac.root.glob("kept-*"))
+                assert len(kept) == count and kept[0].read_bytes() == full and (w.mac.root / name).read_bytes() == full
+            assert kept[0].stat().st_mode & 0o77 == 0
+
+
 def checking():
     for act, words in ((lambda w: w.online.rows.pop(w.online.ever[0]), "backups are missing"),
                        (lambda w: w.online.add(dict(time="2026-12-25T13:00:00Z", hostname="x", paths=["/x"], tags=[]), {}), "run: rrbackup backup"),
@@ -319,6 +384,8 @@ def checking():
         w.online.rows.pop(w.online.ever[0])
         output, status, _ = w.command(w.mac, "check --data-only")
         assert not status and "missing from the online backup" in output and "DATA CHECKED" in output, output
+    with case() as w, patch.object(b.Box, "visible", Mock(side_effect=b.Stop("is damaged"))):  # In the very first part, nothing was noted yet.
+        w.stops("check", "is damaged", unchanged=False)
     # What was read before damage was found, or before a new check began, doesn't count later.
     for later in ("damage", "a new check"):
         with case() as w:
@@ -754,7 +821,13 @@ def words():
         says(backup(), "BACKUP COMPLETE", lacks=("could not be read",))
         says(w.command(w.mac, "check --data-only")[0], "doesn't prove that no backup is missing", "DATA CHECKED", lacks=("FULL CHECK",))
         says(w.command(w.mac, "restore", path="/")[0], "RESTORE COMPLETE", "/Restored-", lacks=("one part", "MISSING", "marked", "that is gone"))
-        says(w.command(w.mac, "restore", path="/two.txt")[0], "RESTORE COMPLETE", "/Part-", "only one part of that backup: /two.txt")
+        says(w.command(w.mac, "restore", path="/two.txt")[0], "SELECTED FILES RESTORED", "/Part-", "only one part of that backup: /two.txt", lacks=("RESTORE COMPLETE", "MISSING"))
+        # The same part comes back, but the rest of that backup is gone. Only a restore of everything can tell.
+        w.online.lost.add("one")
+        says(w.command(w.mac, "restore", path="/two.txt")[0], "SELECTED FILES RESTORED", "says nothing\nabout the rest", lacks=("RESTORE COMPLETE",))
+        w.stops("restore", "did not finish cleanly", newest="", unchanged=False)
+        w.stops("check", "This part failed", unchanged=False)
+        w.online.lost.clear()
         # A backup is gone. That is said at once, and before any data is read.
         w.source.joinpath("new.txt").write_text("new")
         backup()
@@ -1010,7 +1083,7 @@ def passwords():
 
 
 REAL = {name: getattr(b, name) for name in ("check_tools", "verified_key", "require_mac")}
-CASES = (setup, records, backing_up, checking, restoring, reconnected_again, another_mac, rescuing, ssh_keys, comparing, words, drives, connection, passwords)
+CASES = (setup, records, backing_up, disputed, checking, restoring, reconnected_again, another_mac, rescuing, ssh_keys, comparing, words, drives, connection, passwords)
 
 
 def main():

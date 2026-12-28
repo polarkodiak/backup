@@ -69,7 +69,7 @@ def own_programs():
         for _, body in docs.blocks(page.read_text()):
             used |= {word for word in re.findall(r"[a-z][a-z0-9_-]+", re.sub(r"'[^']*'", "", body))
                      if any((Path(folder) / word).is_file() for folder in ("/bin", "/usr/bin", "/sbin", "/usr/sbin"))}
-    assert {"diff", "shasum", "jq", "plutil", "diskutil", "ssh-keyscan", "ssh-keygen", "fdesetup", "mktemp"} <= used, used
+    assert {"cmp", "find", "shasum", "jq", "plutil", "diskutil", "ssh-keyscan", "ssh-keygen", "fdesetup", "mktemp"} <= used, used
     for name in sorted(used - {"xcode-select"}):  # This one is there to install the others.
         path = next(Path(folder) / name for folder in ("/bin", "/usr/bin", "/sbin", "/usr/sbin") if (Path(folder) / name).is_file())
         opened = subprocess.run(["otool", "-L", str(path)], capture_output=True, text=True).stdout

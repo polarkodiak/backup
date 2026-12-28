@@ -110,6 +110,18 @@ class Terminal:
         time.sleep(.1)
         self.send(reply.encode() + b"\n")
 
+    def paste(self, body, *replies, result):
+        """Paste a command block into a shell, answer its questions and return what follows the result."""
+        time.sleep(.5)
+        # Terminal sends pasted text like this.
+        self.send(b"\x1b[200~" + body.rstrip().encode() + b"\x1b[201~\n")
+        # The shell shows the pasted text, questions included, until this says that it runs it. Only then answer.
+        self.expect("\x1b[?2004l")
+        for prompt, reply in replies:
+            self.expect(prompt) if reply is None else self.answer(prompt, reply)
+        self.expect(result)
+        return self.seen[self.at:]
+
     def finish(self, limit=300):
         """The limit only finds a program that hangs. A busy test machine can need minutes for a large restore."""
         end = time.time() + limit

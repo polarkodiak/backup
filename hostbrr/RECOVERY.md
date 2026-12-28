@@ -29,31 +29,53 @@ A restore always goes into a new folder. It never changes existing files or the 
 
 Use this if a drive with your files is connected and unlocked, but you can't find its password anywhere: not on paper and not in your password manager. The files may be readable only there, and only until this drive is ejected or the Mac restarts.
 
-1. **Leave this drive exactly as it is.** Don't eject or unplug it, and don't change or erase it. Don't restart, shut down or log out of the Mac, don't close its lid and don't install updates. Connect the Mac to power. Then run the command below, which keeps the Mac awake, and leave its Terminal window open.
+1. **If this Mac may hold malware, turn off its Wi-Fi and Bluetooth and unplug its network cable now.** Leave Bluetooth on only if its only keyboard or mouse needs it. In every case, **leave the drive exactly as it is.** Don't eject or unplug it, and don't change or erase it. Don't restart, shut down or log out of the Mac, don't close its lid and don't install updates. Connect the Mac to power. Then run the command below, which keeps the Mac awake, and leave its Terminal window open.
 
    ```sh
    caffeinate -ims
    ```
 
-2. Get an empty drive with enough space. If you have none, buy one. Everything can wait until then.
-3. In a second Terminal window, run `rrbackup passwords`. Take two sheets of paper and copy **Drive** from it by hand onto both. Label them **Sheet 1**, with today's date. You can add the other passwords later. If rrbackup isn't installed on this Mac, install it first, as in [step 2](README.md#step-2-install-rrbackup) of the guide.
-4. Encrypt the empty drive:
-   - **If you have another Mac that you trust,** do it there, as in [Erase a drive and encrypt it](README.md#erase-a-drive-and-encrypt-it), with the new **Drive** password.
-   - **If you have only this Mac,** open Disk Utility before you connect the empty drive, and write down the maker and the capacity of the drive with your files. Then connect the empty drive and do points 2 to 7 of [Erase a drive and encrypt it](README.md#erase-a-drive-and-encrypt-it). **Skip its first point, because it would unplug the drive with your files.** Before you click **Erase**, check that the selected line is not the one you wrote down.
-5. Test the new password before you copy anything. Eject **only the new drive**, connect it again and unlock it by typing the password from paper. Then do the same with the other sheet.
-6. In Finder, open the drive with your files, show hidden files with **Shift-Command-period**, press **Command-A**, then **Command-C**. Open the new drive and press **Command-V**. Wait until copying finishes.
-7. Compare both. For the originals, type the name of the old drive. For the copy, type the name of the new one. Wait for `SAME`.
+2. **If this Mac may hold malware,** do [Save an unlocked drive from an unsafe Mac](#save-an-unlocked-drive-from-an-unsafe-mac) instead of the next points.
+3. Get an empty drive with enough space. If you have none, buy one. Everything can wait until then.
+4. In a second Terminal window, run `rrbackup passwords`. Take two sheets of paper and copy **Drive** from it by hand onto both. Label them **Sheet 1**, with today's date. You can add the other passwords later. If rrbackup isn't installed on this Mac, install it first, as in [step 2](README.md#step-2-install-rrbackup) of the guide.
+5. Encrypt the empty drive:
+   - **If you have another Mac that you trust,** unplug every other drive from that one and do points 2 to 8 of [Erase a drive and encrypt it](README.md#erase-a-drive-and-encrypt-it) there, with the new **Drive** password.
+   - **If you have only this Mac,** open Disk Utility before you connect the empty drive and choose **View > Show All Devices**. Under **External**, click the top line of the drive with your files. Write down what it says next to **Device**, for example `disk4`. Only this tells two drives of the same kind apart, and it stays the same while the drive is connected. Then connect the empty drive and do points 2 to 7 of [Erase a drive and encrypt it](README.md#erase-a-drive-and-encrypt-it). **Skip its first point, because it would unplug the drive with your files.** Before you click **Erase**, check that **Device** is a different one for the selected line. If it isn't, or if you can't find it, erase nothing and use another Mac.
+6. Test the new password before you copy anything. Eject **only the new drive**, connect it again and unlock it by typing the password from paper. Then do the same with the other sheet.
+7. In Finder, open the drive with your files, show hidden files with **Shift-Command-period**, press **Command-A**, then **Command-C**. Open the new drive and press **Command-V**. Wait until copying finishes.
+8. Compare both. For the originals, type the name of the old drive. For the copy, type the name of the new one. Wait for `SAME`.
 
    ```sh
    rrbackup compare
    ```
 
-8. Eject **only the new drive**, connect it again, unlock it from paper and open some files on it. The new drive is now your drive with a known password. If you have another empty drive, do points 4 to 8 with that one too, while you still can.
-9. Only now may the old drive be ejected. Don't erase it until a new backup has passed step 8 of the guide. Then go back to the table above and do the row for the lost sheet.
+9. Eject **only the new drive**, connect it again, unlock it from paper and open some files on it. The new drive is now your drive with a known password. If you have another empty drive, do points 5 to 9 with that one too, while you still can.
+10. Only now may the old drive be ejected. Don't erase it until a new backup has passed step 8 of the guide. Then go back to the table above and do the row for the lost sheet.
+
+### Save an unlocked drive from an unsafe Mac
+
+Use this only if the first two points of [Save an unlocked drive](#save-an-unlocked-drive) sent you here. A program on this Mac may see everything you type, and read and change everything you connect. So this Mac gets only one empty drive, and only a password that opens nothing else.
+
+1. **Keep this Mac off every network until the end.** Leave the window with the command from before open, and don't touch the drive with your files. Connect neither `Second Copy` nor `Records` nor any other drive to it, and **type none of your passwords there**. All of this can wait for days. If you know someone with experience in such cases, ask them first.
+2. Get two empty drives with enough space and another Mac that you trust, a new or a borrowed one. If there is no internet connection, wait until it is back. Then do points 2 and 3 of [Use a new Mac](#use-a-new-mac) on that Mac. If you can't install rrbackup there, change nothing on the unsafe Mac and get help first.
+3. On the Mac you trust, run `rrbackup passwords`. Take two sheets of paper and copy **Drive** from it by hand onto both. Label them **Sheet 1**, with today's date. You can add the other passwords later.
+4. Run it there again, because each time it makes new passwords. Copy only its **Drive** onto a separate piece of paper and write `temporary` next to it.
+5. On the Mac you trust, encrypt one empty drive after the other. Each time, unplug every other drive from that Mac and do points 2 to 8 of [Erase a drive and encrypt it](README.md#erase-a-drive-and-encrypt-it). Name the first one `Rescue` and use the **temporary** password. Give the second one the name of the drive with your files and use the new **Drive** password from Sheet 1. If the drive with your files is case-sensitive, both have to be. Unlock the second one also by typing the password from the other sheet. Then eject both.
+6. Connect only `Rescue` to the unsafe Mac and unlock it there with the **temporary** password.
+7. On the unsafe Mac, open the drive with your files in Finder, show hidden files with **Shift-Command-period**, press **Command-A**, then **Command-C**. Open `Rescue` and press **Command-V**. Wait until copying finishes. If rrbackup is installed there, run the command below, which asks for no password. For the originals, type the name of the drive with your files, and for the copy `Rescue`. `SAME` shows that nothing was forgotten. It can't show what malware may have changed.
+
+   ```sh
+   rrbackup compare
+   ```
+
+8. Eject **only `Rescue`** and connect it to the Mac you trust, together with the second drive. Copy everything from `Rescue` to the second drive in the same way. Run `rrbackup compare` there too, with `Rescue` for the originals and the second drive for the copy, and wait for `SAME`.
+9. Open files of every kind on the second drive, old ones and new ones. Open only documents, pictures, music and videos. **Start no program that comes from the old drive.** If something is missing or damaged, repeat the points from 6 on while you still can.
+10. Only now may the old drive be ejected. Then shut the unsafe Mac down. The second drive is now your drive with a known password. Erase neither the old drive nor `Rescue` nor the unsafe Mac until a new backup has passed step 8 of the guide. **Use the temporary password for nothing but `Rescue`,** because the unsafe Mac knows it.
+11. Go back to the table at the top and do what fits, starting with the first row.
 
 ## The Mac may not be safe
 
-1. **Stop using this Mac, but don't erase it.** It may hold things that exist nowhere else: its own files, its list of your backups and copies of parts of the backup. Eject and unplug every drive, unless you can't find a drive's password. In that case, first do [Save an unlocked drive](#save-an-unlocked-drive). Then turn off Wi-Fi, unplug the network cable and shut the Mac down.
+1. **Turn off this Mac's Wi-Fi and Bluetooth and unplug its network cable now.** Leave Bluetooth on only if its only keyboard or mouse needs it. Without a network, nobody can go on controlling this Mac from outside. Stop using it, but don't erase it. It may hold things that exist nowhere else: its own files, its list of your backups and copies of parts of the backup. Eject and unplug every drive, unless you can't find a drive's password. In that case, first do [Save an unlocked drive](#save-an-unlocked-drive). Then shut the Mac down.
 2. Type no password on it any more. Treat every password that you typed or pasted there as known to someone else. Usually that is **Access**, **Crypt**, **Salt**, **Restic**, **Drive** and **Copy**, your account where the backup is stored, and everything in a password manager on it.
 3. Continue on another Mac that you trust, a new or a borrowed one, as in [Use a new Mac](#use-a-new-mac). Copy no program to it from the old one.
 4. Erase the old Mac only when all of this is true: your files are back and you have opened them on the other Mac, the new backup has passed step 8 of the guide, and you have saved everything that exists only on the old Mac. For that last part, get help from someone with experience. Copy only documents and pictures, no programs, to an empty drive that you use for nothing else. If `Records` is missing the last inventory, also copy the file `~/.rrbackup/state.json` from the old Mac. `rrbackup recover` accepts it only with the value you saved, which proves that nobody changed it.
@@ -98,11 +120,14 @@ Nothing from the old Mac is needed, but a saved inventory also proves that no ba
    - **Backup number:** one from before the problem. rrbackup offers the newest one, for which you press Return, only if it is `complete` and this Mac's records match the online backup exactly. Otherwise it says why. Compare number, date and ID with your paper record and type the number you want.
    - **Path:** exactly as `rrbackup find` shows it, for example `/Trips/Day One.jpg`. For a whole folder, `/Trips`. Leave out the drive's name. Press Return for everything. If a name has a character that can't be seen or typed, `find` shows its number instead, such as `\u202f`, and it doubles a backslash. Copy all of that too.
    - **Drive to restore to:** its name as in Finder, or `THIS MAC` for the Mac's own disk.
-4. Wait for `RESTORE COMPLETE`. It means that this backup was restored without errors and that everything for it is still stored online. It doesn't mean that this is your last backup. The last two lines show which backup it was and the folder with your files. Compare date and ID with your paper record. Open the files before you delete anything else.
+4. Wait for the result:
+   - **`RESTORE COMPLETE`,** if you pressed Return for everything: this whole backup was restored without errors, and everything for it is still stored online. It doesn't mean that this is your last backup.
+   - **`SELECTED FILES RESTORED`,** if you entered a path: these files came from the online backup without errors. It says nothing about the rest of that backup.
+   - **`RESTORED, BUT FILES MAY BE MISSING`:** the files are intact, but there may be others or newer ones. The lines below it say why.
+
+   The last two lines show which backup it was and the folder with your files. Compare date and ID with your paper record. Open the files before you delete anything else.
 
    The folder's name says what is in it: `Restored-` for the whole backup, `Part-` for only the path you entered. `Unfinished-` means that the restore was interrupted, so don't use that folder.
-
-   `RESTORED, BUT FILES MAY BE MISSING` means that the files are intact, but there may be others or newer ones. The lines below it say why.
 
 5. Copy the files you need from that folder back to the drive you back up. Then run `rrbackup backup` and [save your inventory](README.md#save-your-inventory).
 
@@ -126,23 +151,50 @@ If the old drive was stolen, someone who also finds the Drive password can read 
 
 You need `Second Copy`, Sheet 1 for the **Copy** password and a Mac that you trust. You don't need the internet or a storage login, and not even rrbackup.
 
-`Second Copy` holds one folder for each time you renewed it. **Only a folder whose name starts with `Verified-` has been compared with your whole drive.** `Part-` means that it holds only some of your files, and `Unfinished-` means that the restore was interrupted. An earlier version of rrbackup named all of them `Restored-…`, or gave the name `Verified-` also to a folder of the other two kinds. If your paper record doesn't have a line for a folder, don't assume that it is complete.
+`Second Copy` holds one folder for each time you renewed it. **Only your paper record shows which of them were compared with your whole drive:** its line names the folder and how many files are in it. The value you saved with it shows whether the folder is still the same.
+
+A name alone proves nothing. rrbackup gives a folder a name that starts with `Verified-` after such a comparison, `Part-` if it holds only some of your files, and `Unfinished-` if the restore was interrupted. But anyone can rename a folder, and an earlier version of rrbackup named all of them `Restored-…`, or gave the name `Verified-` also to a folder of the other two kinds.
 
 1. **If nothing else is left of your files, connect `Second Copy` to no Mac that may not be safe.** Any Mac with macOS 26 or later can read it, also a new or a borrowed one.
 2. Take a new, empty drive, not `Second Copy`. [Erase and encrypt it](README.md#erase-a-drive-and-encrypt-it) with the **Drive** password, and give it exactly the same name as the drive you lost.
-3. Connect `Second Copy` and unlock it with the **Copy** password. Choose the folder in the last line about `Second Copy` in your paper record. Without your record, take the newest one that starts with `Verified-`. The date is in its name.
+3. Connect `Second Copy` and unlock it with the **Copy** password. Choose the folder in the last line about `Second Copy` in your paper record. **Without that line, nothing shows which folder is complete.** Then begin with the newest one that starts with `Verified-`, whose date is in its name. Look for what is missing in the other folders, compare with what you remember and with any other place that has some of your files, and keep every folder.
 4. In Finder, click that folder on `Second Copy` once, press **Command-O** to open it and show hidden files with **Shift-Command-period**. Press **Command-A**, then **Command-C**. Open the new drive and press **Command-V**. **Copy, never move,** and open or change no file on `Second Copy`.
 5. Compare the two:
-   - **If rrbackup is installed on this Mac,** run the command below. For the originals, type `Second Copy/` and the folder's name. For the copy, type the new drive's name. Wait for `SAME`. Compare the number of files with your paper record, and the value after `Contents SHA-256` with the one you saved for this folder. If you saved it with an earlier version, compare it with the value in the last line instead. If both are the same, the names, contents and tags of all files are what they were that day. If the value is different, something on `Second Copy` was changed or damaged since then. Keep everything, and look for good versions of your files in the older folders and in the online backup.
+   - **If rrbackup is installed on this Mac,** run the command below. For the originals, type `Second Copy/` and the folder's name. For the copy, type the new drive's name.
 
      ```sh
      rrbackup compare
      ```
 
-   - **If it isn't,** use the command below, which every Mac has. Type the folder's name, then the new drive's name. `NO DIFFERENCE` means that all names and contents are the same. It doesn't look at tags, and it can't tell whether `Second Copy` itself was changed. So write `not compared yet` in your record and do the point above as soon as rrbackup is installed.
+     Wait for `SAME`. It means that the new drive has everything that is in this folder now. Then compare the number of files with your paper record, and the value after `Contents SHA-256` with the one you saved for this folder:
+     - **It is the same, with `2-` in front:** the names, contents and tags of all files are what they were that day.
+     - **Yours has no `2-` in front:** it is from an earlier version of rrbackup. The last lines of the answer say what it has to be the same as. If that is the value in the very last line, it proves the names and contents, but not the tags.
+     - **It is different:** something on `Second Copy` was changed or damaged since then. Keep everything, and look for good versions of your files in the older folders and in the online backup.
+     - **You have no saved value or no line on paper:** nothing proves that this folder is complete and unchanged. Look into the others too, as in point 3.
 
-     ```sh
-     read -r "ONE?Folder on Second Copy: "; read -r "TWO?New drive: "; diff -rq -x .DS_Store -x .fseventsd -x .Spotlight-V100 -x .Trashes -x .TemporaryItems -x .DocumentRevisions-V100 "/Volumes/Second Copy/${ONE:?}" "/Volumes/${TWO:?}" && echo "NO DIFFERENCE"
+   - **If it isn't,** paste this whole block, which works on every Mac. Type the folder's name, then the new drive's name. `NO DIFFERENCE` means that every file in this folder is on the new drive too, with the same contents. Compare the number of files with your paper record. This block doesn't look at tags or dates, and it can't tell whether `Second Copy` itself was changed. So write `not compared yet` in your record and do the point above as soon as rrbackup is installed. After `NOT THE SAME`, copy what it lists once more and paste the block again.
+
+     ```zsh
+     same_files() {
+       emulate -L zsh
+       zmodload -F zsh/stat b:zstat || return 1
+       local one="/Volumes/Second Copy/$1" two="/Volumes/$2" item to x y all= files=0 wrong=0
+       if [[ -z "$1" || -z "$2" || ! -d "$one" || ! -d "$two" ]]; then echo "No such folder or drive. Nothing was compared."; return 1; fi
+       if [[ "$(zstat +device "$one")" == "$(zstat +device "$two")" ]]; then echo "Both are on the same drive. Nothing was compared."; return 1; fi
+       { command find "$one" -mindepth 1 -print0 && printf 'complete\0'; } | while IFS= read -r -d '' item; do
+         if [[ "$item" == complete ]]; then all=yes; continue; fi
+         to="$two${item#"$one"}"
+         if [[ -L "$item" ]]; then [[ -L "$to" ]] && zstat -LA x +link "$item" && zstat -LA y +link "$to" && [[ "$x" == "$y" ]]
+         elif [[ -d "$item" ]]; then [[ -d "$to" && ! -L "$to" ]]
+         elif [[ -f "$item" && "${item:t}" == .DS_Store ]]; then true
+         elif [[ -f "$item" ]]; then [[ -f "$to" && ! -L "$to" ]] && command cmp -s "$item" "$to" < /dev/null && (( ++files ))
+         else false
+         fi || { (( ++wrong > 50 )) || print -r -- "Missing or different: ${(V)item#"$one"/}"; }
+       done
+       if [[ "$all" == yes && $wrong == 0 && $files != 0 ]]; then echo "NO DIFFERENCE in $files files. Tags and dates were not compared."
+       else echo "NOT THE SAME. $files files are the same, $wrong items are missing or different.${${all:- Not everything on Second Copy could be read.}#yes}"; return 1; fi
+     }
+     read -r "ONE?Folder on Second Copy: "; read -r "TWO?New drive: "; same_files "$ONE" "$TWO"
      ```
 
 6. Eject and unplug `Second Copy`. Then open some files on the new drive.
@@ -189,18 +241,19 @@ From a device you trust, such as your phone or a borrowed computer:
 2. Check that two-factor authentication is on and still yours. **If the phone or Sheet 2 was stolen or lost,** someone may have the old secret or recovery code. So untick **Enable Two-Factor Authentication** under **Manage Account > Authentication** and save. Then tick it and set it up again with the phone you have now. Never enter an old secret in a new phone, because the lost phone would go on working. Write the new secret or recovery code on both copies of Sheet 2 and cross out the old one. If the page doesn't show a new QR code or secret, ask HostBrr support to reset it. Then log out and test the new code. Ask support to end all other sessions and to confirm that the old codes no longer work.
 3. Log in to DirectAdmin with your Storagebox username and **Access** from Sheet 2. Its address is on the Storagebox's page in the client area. Click your username, then **Password**, and set a long new one made by the password manager of the device you are using. If it offers to change several passwords, choose all of them. This is only for now. It stops new logins with the old password. If you can't log in to DirectAdmin, or don't have Sheet 2, set a new password from the Storagebox's page in the client area, or ask HostBrr support to do it.
 4. In DirectAdmin, look at **SSH Keys**, **Login Keys**, **Cron Jobs** and the FTP accounts. Delete everything there that you didn't make. This guide uses none of them. If you can't find one, type its name in the search field at the top.
-5. Open a ticket in the client area. Say that someone may have had access to your Storagebox, and ask HostBrr to end all open connections and running programs of your account.
+5. Open a ticket in the client area. Say that someone may have had access to your Storagebox, and ask HostBrr to end all open connections and running programs of your account. Never send a password. Wait until HostBrr confirms that this is done. If HostBrr can't do it or doesn't answer, delete nothing and [start a new backup](#start-a-new-backup) in a new Storagebox.
 
 On a Mac you trust, with [rrbackup installed](README.md#step-2-install-rrbackup). If you have none, first do points 2 and 3 of [Use a new Mac](#use-a-new-mac):
 
 6. Run `rrbackup passwords` and type `HostBrr`. Copy only the new **Access** password onto both copies of Sheet 2 and cross out the old one. If Sheet 2 is lost, take two new sheets and add the usernames from the client area. Ignore the other five. **Your old Crypt, Salt, Restic, Drive and Copy passwords stay valid, and you still need them.**
 7. In DirectAdmin, change the password from point 3 to the new **Access**, exactly as written.
-8. Find SSH keys, which work without any password. Type `HostBrr`, the username and the new **Access**. If it lists any, type `DISABLE`. Wait for `NO SSH KEYS`.
+8. Find SSH keys, which work without any password. Type `HostBrr`, the username and the new **Access**.
 
    ```sh
    rrbackup keys
    ```
 
+   If the first answer is `NO SSH KEYS`, go on with the next point. If it lists any, type `DISABLE`. Someone may have logged in with one of them until that moment, so ask HostBrr once more to end all open connections and running programs, wait for the answer and run the command again, until its first answer is `NO SSH KEYS`.
 9. If you still have Sheet 1, run `rrbackup list` and compare the last line with your paper record. If backups are gone, go to [If the online backup is gone](#if-the-online-backup-is-gone).
 10. Think about what else someone may know now. Do every one of these that fits:
    - **Drive or Copy,** for example because Sheet 1 can't be found: make new ones with `rrbackup passwords` and write them on both copies of Sheet 1. For each drive that you can still unlock, open Disk Utility, click the drive's name and choose **File > Change Password**. Eject the drive, connect it again and unlock it from paper before you cross out the old password. Drive also opens `Records`, and Copy opens every offline copy.
@@ -302,6 +355,7 @@ First run the same command again, unless the message says `DANGER` or that backu
 | `the newest backup is not known to be complete` or `NOT CONFIRMED` | See [Incomplete backups](#incomplete-backups). |
 | `these backups are on record but are missing from` or `backups are missing or were changed` | See [Backups are missing](#backups-are-missing). |
 | `FILES MAY BE MISSING` | See the section that the lines below it name. |
+| `BACKED UP, BUT OLDER BACKUPS ARE MISSING OR CHANGED` or `DATA CHECKED, BUT BACKUPS ARE MISSING OR CHANGED` | The new backup is stored, or all data that is online now was intact when it was read. But another record on this Mac knows a backup that is gone or was changed. See [Backups are missing](#backups-are-missing). |
 | `Could not confirm the backup` | The files are stored, but the note that the backup is complete is not. Run `rrbackup backup` again. |
 | `The stored data changed during the check` | Another Mac was making a backup, or something else changed the online storage. Wait until no other Mac is backing up and run the check again. If it happens again without another Mac, [lock someone out](#lock-someone-out). |
 | `There is no recent interrupted check` | Run `rrbackup check` without `--continue`. |
@@ -378,6 +432,8 @@ The same applies if only a note is gone or changed. With every backup, rrbackup 
    ```
 
 5. Go to [If the online backup is gone](#if-the-online-backup-is-gone).
+
+If only other records on this Mac know the missing backup, for example some that you set aside, `rrbackup backup` asks what to do. Press Return and do the points above. Type `ANYWAY` only if you know why that backup is gone, for example because you deleted it yourself. rrbackup then stores a new backup, but it says `BACKED UP, BUT OLDER BACKUPS ARE MISSING OR CHANGED` instead of `BACKUP COMPLETE`. As long as those records are on this Mac, it will say so every time. A [new backup](#start-a-new-backup) ends that.
 
 ### Unknown backups
 
@@ -509,6 +565,8 @@ Your backup uses standard formats. It can be opened with only [restic](https://r
 
 You need the paper sheets and an encrypted drive to restore to. In Disk Utility, check that it says APFS (Encrypted).
 
+**If you have done the first points of [Lock someone out](#lock-someone-out),** the storage has a password that the blocks below don't accept, and without rrbackup you can't make a new one. In DirectAdmin, change it back to **Access** from Sheet 2, and to another long one again as soon as your files are back. Meanwhile, someone who knows the Access password can log in. They can't read your files, but they can delete the backup. So have the drive and the programs ready before you change it.
+
 1. If rrbackup is not installed, download restic and rclone for Mac with Apple silicon from the websites above. Check them as those websites describe. Create a folder named `tools` in your home folder and put the two programs in it, named `restic` and `rclone`.
 2. Open Terminal and start a clean shell. It knows nothing from other programs, and it forgets everything when it ends.
 
@@ -582,7 +640,6 @@ You need the paper sheets and an encrypted drive to restore to. In Disk Utility,
    ```zsh
    read -r "SID?Backup ID: "
    read -r "TO?Drive to restore to: "
-   # A password typed here by mistake goes no further.
    [[ "$SID" =~ '^[0-9a-f]{8,64}$' ]] || SID=
    [[ "$TO" == *-????-????-????-????-* ]] && TO=
    pick() { jq -r --arg id "$SID" '[.[] | select((.id | startswith($id)) and (.tags // [] | index("drive")))] | select(length == 1 and ($id | length) > 7)[0] | '"$1" <<< "$LIST"; }
@@ -590,14 +647,15 @@ You need the paper sheets and an encrypted drive to restore to. In Disk Utility,
    drive() { [[ "/Volumes/$TO" -ef "$(about MountPoint)" && "$(about Internal) $(about FilesystemType) $(about FileVault)" == "false apfs true" ]] && about VolumeUUID; }
    FULL=$(pick .id) FROM=$(pick '.paths[0]') NAME=$(pick '.time[:10] + "-" + .time[11:13] + .time[14:16] + "-" + .id[:8]')
    CAPITALS=$(pick 'if .tags | index("case-sensitive") then "yes" else "no" end')
-   SURE= DONE= DRIVE=$(drive)
+   SURE= DONE= DRIVE=$(drive) LINE=
    SOURCE=$(plutil -extract uuid raw -o - "$HOME/.rrbackup/state.json" 2>/dev/null)
    if [[ -z "$READY" ]]; then echo "The server's identity or a password is not verified"
    elif [[ -z "$FULL" || "$CAPITALS" != (yes|no) ]]; then echo "The list doesn't show exactly one backup with the ID: $SID"
    elif (( ${#DRIVE} != 36 )); then echo "Not an encrypted external drive: $TO"
    elif [[ "$DRIVE" == "$SOURCE" ]]; then echo "This is the drive you back up: $TO"
    else
-     jq -r "$SHOW" <<< "$LIST" | grep -F "$FULL"
+     LINE=$(jq -r "$SHOW" <<< "$LIST" | grep -F "$FULL")
+     print -r -- "$LINE"
      read -r "SURE?Restore this backup to $TO, ID $DRIVE. If your originals are not on that drive, type RESTORE: "
    fi
    if [[ "$SURE" == RESTORE && "$(drive)" == "$DRIVE" ]] && DEST=$(mktemp -d "/Volumes/$TO/Unfinished-$NAME-XXXXXX"); then
@@ -613,7 +671,7 @@ You need the paper sheets and an encrypted drive to restore to. In Disk Utility,
      fi
    fi
    echo "Restored and verified: ${DONE:-NO}"
-   [[ -z "$DONE" ]] || echo "Your files are in /Volumes/$TO/Restored-${DEST##*/Unfinished-}"
+   [[ -z "$DONE" ]] || { echo "Your files are in /Volumes/$TO/Restored-${DEST##*/Unfinished-}"; echo "This backup is marked: ${LINE##*  }"; }
    ```
 
    - `The server's identity or a password is not verified`: nothing was restored. Start again at point 3.
@@ -624,7 +682,7 @@ You need the paper sheets and an encrypted drive to restore to. In Disk Utility,
    - `This backup needs a case-sensitive drive`: nothing was restored. [Erase an empty drive](README.md#erase-a-drive-and-encrypt-it) as **APFS (Case-sensitive, Encrypted)** and use that one.
    - `Restored and verified: NO` after files were restored: don't rely on that folder. Its name starts with `Unfinished-`. Read the message above it, check that the drive is still connected and paste the block again. It makes a new folder.
 
-7. After `Restored and verified: yes`, open the folder shown below it. Then leave the clean shell, which forgets the passwords, and close the Terminal window.
+7. After `Restored and verified: yes`, open the folder shown below it. That line only means that everything in this backup was restored. If the last line isn't `This backup is marked: complete`, files may be missing: see [Incomplete backups](#incomplete-backups). It also doesn't mean that this is your last backup. Compare its date and ID with your paper record. Then leave the clean shell, which forgets the passwords, and close the Terminal window.
 
    ```sh
    exit

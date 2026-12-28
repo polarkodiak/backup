@@ -38,7 +38,8 @@ ODD = ("a[1].txt", "a1.txt", "b*.txt", "bb.txt", "c?.txt", "d\\e.txt", "de.txt",
 # What rrbackup promises. The tests count how often each one was really checked.
 PROMISE = ("BACKUP COMPLETE|INCOMPLETE\\.|RESTORE COMPLETE|MAY BE MISSING|FULL CHECK COMPLETE|SETUP COMPLETE|INVENTORY SAVED|RECONNECTED|"
            "SAME\\.|DIFFERENT\\.|OFFLINE COPY VERIFIED|Every backup in the inventory is there|continues the backup|You chose|"
-           "DATA CHECKED\\.|DATA CHECKED IN SEVERAL RUNS|CHECK FINISHED IN SEVERAL RUNS|COPIES KEPT ON THIS MAC|NO SSH KEYS|WARNING|STOP")
+           "DATA CHECKED\\.|DATA CHECKED IN SEVERAL RUNS|CHECK FINISHED IN SEVERAL RUNS|COPIES KEPT ON THIS MAC|NO SSH KEYS|WARNING|STOP|"
+           "SELECTED FILES RESTORED|BUT BACKUPS ARE MISSING OR CHANGED|BUT OLDER BACKUPS ARE MISSING OR CHANGED|The newest in it")
 PROMISES = collections.Counter()
 
 
@@ -78,6 +79,7 @@ class Online:
         self.ever = []  # Every backup of the drive, in the order in which they were really made.
         self.broken = {}  # Backups and notes whose entry is damaged. Nobody can read them.
         self.missing = False  # Whether some of the data about the backups is gone. restic may still have it in its cache.
+        self.lost = set()  # Contents of files that are gone. Every other file can still be restored.
 
     def add(self, row, files):
         sid = os.urandom(32).hex()
@@ -88,6 +90,16 @@ class Online:
 
     def drives(self):
         return [sid for sid in self.ever if sid in self.rows]
+
+    def newest(self):
+        """The one with the latest date. That is another one than the last one made, if someone took that away and put it back later."""
+        return b.numbered(self.rows)[len(self.drives())]["id"]
+
+    def lacks(self, sid, wanted=None):
+        """Whether anything is gone that this backup needs, or only this part of it."""
+        root = self.rows[sid]["paths"][0] + "/"
+        return any(kind == "file" and body in self.lost and (not wanted or (path[len(root):] + "/").startswith(wanted + "/"))
+                   for path, (kind, body) in self.rows[sid]["files"].items())
 
     def notes(self, sid):
         return [other for other, row in self.rows.items() if "of-" + sid in row["tags"]]
@@ -108,6 +120,7 @@ class Mac:
         self.root = base / name / ".rrbackup"
         self.root.mkdir(parents=True, mode=0o700)
         self.name, self.values, self.inventories, self.forgot = name, [], [], False
+        self.newest = None  # The newest value on paper, while older records are on this Mac. Until the next value, both can be right.
 
     def state(self):
         try:
@@ -118,16 +131,14 @@ class Mac:
     def known(self):
         return {item["id"]: (item.get("status_id"), item.get("unread")) for item in (self.state() or {}).get("snapshots", ())}
 
-    def evidence(self, repository, folder=None):
-        """What any record on this Mac says about this backup, also those that were set aside, and the inventories in a folder."""
-        found = {}
+    def facts(self, repository, folder=None):
+        """Everything that any record on this Mac says about this backup, also those that were set aside, and the inventories in a folder."""
+        found = set()
         for path in [*self.root.glob("*.json"), *self.root.parent.glob("rrbackup-old-*/*.json"), *(folder.glob("Inventory-*") if folder else ())]:
             state = json.loads(path.read_bytes())
             if isinstance(state, dict) and state.get("repository") == repository:
-                for item in state.get("snapshots", ()):
-                    if not found.get(item["id"], (None,))[0]:
-                        found[item["id"]] = item.get("status_id"), item.get("unread")
-        return found
+                found |= {(item["id"], item.get("status_id"), item.get("unread")) for item in state.get("snapshots", ())}
+        return {fact for fact in found if fact[1] or not any(sid == fact[0] and note for sid, note, _ in found)}
 
 
 class World:
@@ -195,14 +206,14 @@ class World:
         for name, password in self.pw.items():
             for form in (password, password.lower(), password.replace("-", "")):
                 truth(not any(form in str(part) for part in [*command, *(env or {}).values()]), f"The {name} password is visible in {command[0]}")
-        if Path(command[0]).name == "restic" and self.online.missing and "version" not in command \
-                and not env["RESTIC_CACHE_DIR"].endswith("Library/Caches/rrbackup"):
-            return 1, b"", b"does not exist"
         online, place = self.online, env.get("RCLONE_CONFIG_SECRET_REMOTE", "")
         for name, kept in self.snapshots.items():
             if f"{b.BOX_SNAPSHOTS}/{name}/{b.FOLDER}/" in place:
                 self.online = kept
         try:
+            if Path(command[0]).name == "restic" and self.online.missing and "version" not in command \
+                    and not env["RESTIC_CACHE_DIR"].endswith("Library/Caches/rrbackup"):
+                return 1, b"", b"does not exist"
             result = self.start(command)
         finally:
             self.online = online
@@ -275,7 +286,8 @@ class World:
         if command == "check":
             part = re.findall(r"^--read-data-subset=(\d+)/", "\n".join(args), re.M)
             self.read |= set(map(int, part))
-            return (1, b"", b"damaged") if online.damaged else (0, b"", b"")
+            used = any(online.lacks(sid) for sid in online.rows)
+            return (1, b"", b"damaged") if online.damaged or used else (0, b"", b"")
         if command == "backup":
             return self.store(args)
         if command == "find":
@@ -337,8 +349,12 @@ class World:
         wanted = args[args.index("--include") + 1] if "--include" in args else None
         exact = re.sub(r"\\(.)", r"\1", wanted) if wanted else ""
         files = {path[len(root):]: item for path, item in self.online.rows[sid]["files"].items() if path.startswith(root + "/")}
+        failed = False
         for path, (kind, body) in sorted(files.items()):
             if wanted and path != exact and not path.startswith(exact + "/"):
+                continue
+            if kind == "file" and body in self.online.lost:
+                failed = True
                 continue
             place = target / path[1:]
             place.parent.mkdir(parents=True, exist_ok=True)
@@ -349,7 +365,7 @@ class World:
             else:
                 place.write_bytes(b"garbage" if self.online.damaged else body.encode("latin-1"))
             self.step()
-        return (1, b"", b"damaged") if self.online.damaged else (0, b"", b"")
+        return (1, b"", b"damaged") if self.online.damaged or failed else (0, b"", b"")
 
     # The person ----------------------------------------------------------------------
 
@@ -382,7 +398,7 @@ class World:
                  "matches": "MATCHES", "right": "Type RIGHT", "replaced": "REPLACED", "one": "the originals: ", "two": "the copy: ", "adopt": "ADOPT",
                  "pattern": "as in *.jpg: ", "where": "or HostBrr? ", "new": "to continue: ", "target": "own disk: ",
                  "records": "such as Records: ", "main": "like u123456: ", "folder": "for mac-drive: ", "snapshot": "before the problem: ",
-                 "other": "Type OTHER", "disable": "Type DISABLE"}
+                 "other": "Type OTHER", "disable": "Type DISABLE", "anyway": "Type ANYWAY"}
         if "drive" in answers:
             first.update({"back up: ": answers["drive"], "from now on: ": answers.pop("drive")})
         if "login" in answers:
@@ -422,6 +438,7 @@ class World:
         value = re.findall(r"^Inventory SHA-256: ([0-9a-f]{64})$", output, re.M)
         if value:
             mac.values.append(value[-1])
+            mac.newest = None
         truth("something unexpected happened" not in output, "The program failed by itself: " + output[-300:])
         return output, status, cut
 
@@ -445,11 +462,17 @@ def simulated(world):
 
 # What must be true ------------------------------------------------------------------
 
-def no_false_alarm(world, output, evidence, online, there):
+def differences(facts, there):
+    """The backups that some record knows and that are gone, and those whose note is another one now."""
+    return {sid for sid, _, _ in facts if sid not in there}, {sid for sid, *note in facts if sid in there and note[0] and there[sid] != tuple(note)}
+
+
+def no_false_alarm(world, output, facts, online, there):
     """Someone who has seen warnings without a reason ignores the one that matters. So each has to be true as well."""
     paragraphs = re.split(r"(?=WARNING: |Other records know )", output)[1:]
     outlived = any(tag[3:] not in online.rows for row in online.rows.values() for tag in row["tags"] if tag.startswith("of-"))
-    wrong = bool(online.broken) or outlived or any(there.get(sid) != note for sid, note in evidence.items())
+    gone, changed = differences(facts, there)
+    wrong = bool(online.broken or outlived or gone or changed)
     for text in paragraphs:
         ids = [sid for sid in re.findall(r"  ID ([0-9a-f]{8})", text.split("See 'Backups are missing'")[0])]
         first = text.splitlines()[0]
@@ -457,14 +480,14 @@ def no_false_alarm(world, output, evidence, online, there):
             "This login also accepts SSH keys": world.had_keys,
             "This login has a folder for SSH keys that can't be read": world.online.ssh.get("") == "unreadable" or world.was_cut,
             "an entry about a backup is damaged online": re.sub(".*read: |[.].*", "", first) in {sid[:8] for sid in online.broken},
-            "these backups are on record but are missing": bool(ids) and set(ids) <= {sid[:8] for sid in evidence if sid not in there},
+            "these backups are on record but are missing": bool(ids) and set(ids) <= {sid[:8] for sid in gone},
             "gone, although the notes about them are still there": outlived,
-            "The note about whether the backup of": any(there.get(sid, note) != note for sid, note in evidence.items()),
+            "The note about whether the backup of": bool(changed),
             "backups are missing or were changed": wrong,
             "Other records know backups that are gone": wrong,
             "this Mac's clock says": any(b.moment(row) >= world.clock for row in online.rows.values()),
             "much more changed than usual": True,  # invariants.py tries the limits.
-            "the newest backup is not known to be complete": bool(online.drives()) and online.note(online.drives()[-1])[1] != 0,
+            "the newest backup is not known to be complete": bool(online.drives()) and online.note(online.newest())[1] != 0,
             "holds only one part of a backup": first.startswith("WARNING: Part-"),
             "is from a restore that did not finish": first.startswith("WARNING: Unfinished-"),
         }.items() if words in first]
@@ -472,23 +495,19 @@ def no_false_alarm(world, output, evidence, online, there):
         truth(true[0], f"A warning without a reason: {first}")
 
 
-def judge(world, mac, text, output, before, evidence, online, there, chosen=None, wanted=None, folder=None):
-    """Compare what rrbackup said with what really happened. before is what this Mac's records said, evidence is what any
-    record at hand said, and there is what was online."""
+def judge(world, mac, text, output, before, facts, online, there, chosen=None, wanted=None, folder=None):
+    """Compare what rrbackup said with what really happened. before is what this Mac's records said, facts is what any
+    record at hand said, and there is what was online. Every command is held to the same facts. There are no exceptions."""
     command, now = text.split()[0], mac.known()
     truth(not re.search(r"(?<![\d,])0 (companion|backup)", output), "Something is said about nothing")
-    no_false_alarm(world, output, evidence, online, there)
-    # These two go by the records that the person's value proves. All others have to look at everything they can find.
-    if command in ("backup", "check") and "--data-only" not in text:
-        evidence = before
-    gone = [sid for sid in evidence if sid not in there]
-    changed = [sid for sid, note in evidence.items() if sid in there and note[0] and there[sid] != note]
-    doubtful = gone or changed
+    no_false_alarm(world, output, facts, online, there)
+    doubtful = any(differences(facts, there))
     if doubtful and command not in ("compare", "records", "keys", "start"):  # These don't look at the backups online.
         for promise in ("BACKUP COMPLETE", "FULL CHECK COMPLETE", "RESTORE COMPLETE"):
             truth(promise not in output, f"{promise}, although a record at hand knew something that is gone or changed")
         truth("WARNING" in output or "STOP" in output, f"{text} didn't mention that something in the records is gone or changed")
         truth(not world.offered, f"{text} offered the newest backup, although something in the records is gone or changed")
+    truth(command != "backup" or all(online.rows.get(sid, row) == row for sid, row in world.stored.items()), "A backup changed an older one")
     # Whatever a Mac once knew stays in its records.
     lost = {sid for sid, note in before.items() if sid not in now or note[0] and now[sid] != note}
     truth(not lost, f"{text} erased what this Mac knew about {[sid[:8] for sid in lost]}")
@@ -507,6 +526,8 @@ def judge(world, mac, text, output, before, evidence, online, there, chosen=None
         truth(copied.stat().st_ino in world.whole, f"{name} is called an offline copy, but it isn't from a finished restore of everything")
         truth(mac.state()["uuid"] == world.ids["Photos"], "An offline copy of a drive that isn't the one in the records")
         truth(tree(copied, managed=False) == tree(world.source), "OFFLINE COPY VERIFIED, but the copy differs")
+    if "The newest in it: " in output:
+        truth(output.split("The newest in it: ")[1].splitlines()[0][-8:] == online.newest()[:8], "The newest backup in the inventory is another one")
     if "BACKUP COMPLETE" in output:
         sid = online.ever[-1]
         real = {str(world.source / name): item for name, item in tree(world.source).items()}
@@ -522,10 +543,13 @@ def judge(world, mac, text, output, before, evidence, online, there, chosen=None
         if command != "recover":
             truth(before == there, "Return chose the newest backup, although records and online backup differ")
         truth(chosen == online.drives()[-1], "Return chose a backup that is not the last one made")
-    truth("RESTORE COMPLETE" not in output or not online.missing, "RESTORE COMPLETE, although data is missing online")
+    truth("RESTORE COMPLETE" not in output or not (online.missing or wanted or online.lacks(chosen)),
+          "RESTORE COMPLETE, although this backup wasn't restored as a whole, or something of it is missing online")
+    truth("SELECTED FILES RESTORED" not in output or wanted and not (online.missing or online.lacks(chosen, wanted)), "SELECTED FILES RESTORED isn't true")
+    truth("CHECKED" not in output and "FULL CHECK" not in output or not any(map(online.lacks, online.rows)), "Data is gone, but the check says nothing")
     if folder and not wanted:
         world.whole.add(Path(folder).stat().st_ino)
-    if "RESTORE COMPLETE" in output or "COPIES KEPT" in output:
+    if re.search("RESTORE COMPLETE|SELECTED FILES RESTORED|COPIES KEPT|RESTORED, BUT", output):
         files = {path[len(str(world.source)) + 1:]: item for path, item in online.rows[chosen]["files"].items()}
         if wanted:
             files = {path: item for path, item in files.items() if path == wanted or path.startswith(wanted + "/")
@@ -558,7 +582,8 @@ class Story:
         online = w.snapshots[sorted(w.snapshots)[int(answers["snapshot"]) - 1]] if "snapshot" in answers else w.online
         w.had_keys = bool(w.online.ssh.get(""))
         before, there, all_of_it = mac.known(), online.there(), self.everything(mac)
-        evidence = mac.evidence(online.repository, Path(answers["file"]).parent if "file" in answers else None)
+        w.stored = copy.deepcopy(w.online.rows)
+        own, facts = mac.facts(online.repository), mac.facts(online.repository, Path(answers["file"]).parent if "file" in answers else None)
         output, status, cut = w.command(mac, text, stop_at=cut, **answers)
         w.was_cut = bool(cut)
         if w.declined or "Nothing was changed" in output:
@@ -572,14 +597,24 @@ class Story:
         if "Restored from: " in output:
             truth(output.split("Restored from: ")[1].splitlines()[0][-8:] == start, "Restored from another backup than the chosen one")
             extra["folder"] = output.split("Your files are in ")[1].splitlines()[0]
-        judge(w, mac, text, output, before, evidence, online, there, **extra)
+        judge(w, mac, text, output, before, facts, online, there, **extra)
+        # Only backups add anything online, and no command changes files that are there already. A verified copy gets a new name.
+        old, new = all_of_it[2], self.everything(mac)[2]
+        truth(w.online.rows == w.stored or text.split()[0] in ("backup", "start"), f"{text} changed the online backup")
+        truth("VERIFIED" in output or all(now.get(path) == item for was, now in zip(old, new) for path, item in was.items()), f"{text} changed existing files")
+        # Nothing that any record on this Mac knew may be forgotten. If it goes on with an inventory, that is also true for the others next to it.
+        now = mac.facts(online.repository)
+        forgotten = [fact for fact in (facts if "continues the backup" in output else own) if fact not in now and (fact[1] or fact[0] not in {sid for sid, *_ in now})]
+        truth(not forgotten, f"{text} made this Mac forget {forgotten}")
         return output, status, cut
 
     wanted = None
 
     def everything(self, mac):
-        """Whatever a command could change. before.json only repeats what the person has proven, and lock is always empty."""
-        kept = {path.name: path.read_bytes() for path in mac.root.iterdir() if path.is_file() and path.name not in ("before.json", "lock")}
+        """Whatever a command could change. before.json only repeats what the person has proven, kept-*.json what it replaced,
+        and lock is always empty."""
+        kept = {path.name: path.read_bytes() for path in mac.root.iterdir()
+                if path.is_file() and path.name not in ("before.json", "lock") and not path.name.startswith("kept-")}
         return kept, set(self.w.online.rows), [tree(path) for path in (self.w.source, self.w.spare, self.w.volumes / "Records")]
 
     def cut(self):
@@ -605,7 +640,7 @@ class Story:
             return
         value = mac.values[-1] if self.r.random() < .7 else self.r.choice(mac.values[-2:])
         self.act(mac, "backup", cut, value=value, mine=self.r.choice(("MINE", "MINE", "")), replaced="REPLACED",
-                 right=self.r.choice(("RIGHT", "RIGHT", "")))
+                 right=self.r.choice(("RIGHT", "RIGHT", "")), anyway=self.r.choice(("ANYWAY", "ANYWAY", "")))
 
     def do_wrong_value(self):
         """Someone enters another value, or something else on the Mac changes the records behind the person's back."""
@@ -682,8 +717,8 @@ class Story:
             output, status, _ = self.act(mac, "restore", number=number, newest=number, path=text)
         finally:
             self.wanted = None
-        if not self.attacked and not self.w.online.damaged and not self.w.online.missing:
-            truth("RESTORE COMPLETE" in output or "MAY BE MISSING" in output, f"find showed {text!r}, but restore refused it")
+        if not self.attacked and not self.w.online.damaged and not self.w.online.missing and not self.w.online.lost:
+            truth("SELECTED FILES RESTORED" in output or "MAY BE MISSING" in output, f"find showed {text!r}, but restore refused it")
             truth(rows[int(number)]["id"][:8] in output, "Restored from another backup")
 
     def do_offline_copy(self):
@@ -765,6 +800,48 @@ class Story:
         """Someone deletes data that restic needs, but still has in this Mac's cache."""
         self.w.online.missing = not self.w.online.missing
         self.w.log.append(f"data about the backups is missing: {self.w.online.missing}")
+
+    def do_lose_file(self):
+        """The contents of one file are gone online, or come back. Everything else can still be restored."""
+        lost, stored = self.w.online.lost, {body for row in self.w.online.rows.values() for kind, body in row["files"].values() if kind == "file"}
+        if lost:
+            lost.clear()
+        elif stored:
+            lost.add(self.r.choice(sorted(stored)))
+        self.w.log.append(f"contents that are gone online: {lost}")
+
+    def do_old_records(self):
+        """Someone puts back records of an earlier day, for example from another backup of the Mac, and has the value for them."""
+        mac = self.mac()
+        saved = [(path, value) for path, start in mac.inventories for value in mac.values if value.startswith(start)]
+        if saved and mac.known() and b.digest((mac.root / "state.json").read_bytes()) == mac.values[-1]:
+            path, value = self.r.choice(saved)
+            (mac.root / "state.json").write_bytes(path.read_bytes())
+            mac.newest = mac.values[-1]
+            mac.values.append(value)
+            self.w.log.append(f"{mac.name}: older records are back")
+
+    def do_older_fits(self):
+        """The worst case of both: someone deletes the newest backups with their notes, and a Mac goes on with older records that fit
+        what is left. Only other records on it still know more."""
+        mac = self.mac()
+        state, there = mac.state(), self.online_now()
+        backups = [item["id"] for item in (state or {}).get("snapshots", ()) if item["kind"] == "drive"]
+        if len(backups) < 2 or mac.known() != there or b.digest((mac.root / "state.json").read_bytes()) != mac.values[-1]:
+            return
+        number = self.r.randrange(1, len(backups))
+        for sid in backups[number:]:
+            for gone in (sid, *self.w.online.notes(sid)):
+                self.deleted.append((gone, self.w.online.rows.pop(gone)))
+        self.attacked = self.w.tampered = True
+        older = b.packed(dict(state, snapshots=[item for item in state["snapshots"] if item["id"] not in backups[number:]]))
+        self.r.choice((lambda: None, lambda: mac.root.joinpath("shown.json").unlink(missing_ok=True), lambda: mac.root.joinpath("showing.json").unlink(missing_ok=True)))()
+        (mac.root / "state.json").write_bytes(older)
+        mac.newest = mac.values[-1]
+        mac.values.append(b.digest(older))
+        self.w.log.append(f"{mac.name}: only older records are left, and they fit the {number} backups that are left online")
+        for name in self.r.sample(("backup", "check", "list", "restore", "save_inventory", "offline_copy", "backup"), 3):
+            getattr(self, "do_" + name)()
 
     def do_save_inventory(self):
         mac = self.mac()
@@ -902,19 +979,25 @@ class Story:
         """In the end nobody interferes any more. If nothing was ever deleted, a careful person can always continue,
         and everything on the drive comes back."""
         self.w.careful = True
-        self.w.online.damaged, self.w.unreadable, self.w.online.missing = set(), set(), False
+        self.w.online.damaged, self.w.unreadable, self.w.online.missing, self.w.online.lost = set(), set(), False, set()
         self.w.online.ssh.clear()
         self.w.online.rows.update(self.w.online.broken)
         self.w.online.broken.clear()
         for sid, row in self.deleted:
             self.w.online.rows[sid] = row
+        if not any(kind == "file" for kind, _ in tree(self.w.source).values()):  # rrbackup refuses to back up an empty drive.
+            (self.w.source / "one more.txt").write_text("1")
         for mac in self.w.macs:
             # The newest value on paper, the one before it, and then the way back that the guide describes.
-            for attempt in range(3):
+            for attempt in range(4):
                 output, status, _ = self.act(mac, "backup", value=mac.values[-1], mine="MINE", replaced="REPLACED", right="RIGHT")
                 if "BACKUP COMPLETE" in output:
                     break
                 truth("not the SHA-256" in output, f"{mac.name} can't continue the backup")
+                if mac.newest:
+                    mac.values.append(mac.newest)
+                    mac.newest = None
+                    continue
                 truth(mac.forgot, f"{mac.name} refuses the newest value")
                 self.find_way_back(mac)
             truth("BACKUP COMPLETE" in output, f"{mac.name} can't continue the backup")
@@ -935,7 +1018,7 @@ class Story:
 
     WEIGHTS = dict(change=5, backup=6, cut_backup=3, list=2, check=1, restore=2, find_and_restore=3, offline_copy=1, second_mac=1,
                    delete=1.5, roll_back=.7, put_back=1.4, damage=.3, save_inventory=1, forget=.4, wrong_value=.7, new_mac_restores=1, false_copy=.5, snapshot=.6, rescue=.8,
-                   ssh_key=.2, keys=.4, missing=.3, **{"break": .5}, clock=.6, travel=.6, reserved=.3, nested=.3, unreadable=.4, replace=.3)
+                   ssh_key=.2, keys=.4, missing=.3, lose_file=.4, old_records=.6, older_fits=.7, **{"break": .5}, clock=.6, travel=.6, reserved=.3, nested=.3, unreadable=.4, replace=.3)
 
     def live(self, length, without=()):
         for attempt in range(5):
@@ -982,7 +1065,7 @@ def main():
     for kind, (times, example, log, problem) in sorted(kinds.items(), key=lambda item: -item[1][0]):
         print(f"\n{times}x {kind}\n   shortest example: seed {example}")
         if os.environ.get("SHOW"):
-            print(log[-3500:], "\n", problem)
+            print(log[-int(os.environ["SHOW"]):], "\n", problem)
     print("\nChecked:", ", ".join(f"{promise.strip('.')} {times}x" for promise, times in PROMISES.most_common()))
     print(f"\n{'FAIL' if kinds else 'PASS'} model: {count} stories, {len(kinds)} kinds of problems")
     sys.exit(bool(kinds))

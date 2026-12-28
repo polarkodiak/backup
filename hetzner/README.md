@@ -50,7 +50,7 @@ Do the steps in order and finish each one before starting the next. If you see s
    ```
 
 3. Get the program:
-   - **For the first installation and for every new version:** if Downloads already holds a folder or ZIP named `backup-main`, move it to the Trash. On GitHub, open [the top of this repository](../). If you are reading a printed or downloaded guide, ask the person who reviewed the installer for the repository link. Check that the selected branch is `main`. Click the green **Code** button, then **Download ZIP**. In Downloads, double-click the ZIP if there is no folder named `backup-main` yet.
+   - **For the first installation and for every new version:** if Downloads already holds a folder or ZIP named `backup-main`, move it to the Trash. On GitHub, click the name of this repository, **backup**, at the top of the page. It stands right after the owner's name. If you are reading a printed or downloaded guide, ask the person who reviewed the installer for the repository link. Check that the selected branch is `main`. Click the green **Code** button, then **Download ZIP**. In Downloads, double-click the ZIP if there is no folder named `backup-main` yet.
    - **To install the same version again,** for example on a new Mac: don't download it, because a new download can be a newer version with a different SHA-256. If Downloads already holds a folder named `backup-main`, move it to the Trash. Copy the folder `rrbackup-…` from `Second Copy` to Downloads and rename the copy to `backup-main`. If there are several, take the one whose name ends with the first eight characters of the last SHA-256 on Sheet 2. If you haven't done step 8 yet, use the folder that is still in Downloads.
 
 4. Go to that folder. If macOS asks whether Terminal may access Downloads, click **Allow**.
@@ -280,7 +280,7 @@ A backup counts only once you have restored it. Until the end of this step, don'
 
 5. Wait for `OFFLINE COPY VERIFIED`. It means that every file is the same as on your drive, that the copy is on a different physical drive and that both drives are encrypted. The folder now has a name that starts with `Verified-`.
    - Copy the line below that message into your paper record. After a loss, it tells you which folder to use.
-   - Save the value after `Contents SHA-256` where you save your inventory values, next to the folder's name. If a later comparison shows the same value, the names, contents and tags of all files in this folder are what they are today. It says nothing about dates.
+   - Save the value after `Contents SHA-256`, including the `2-` in front, where you save your inventory values, next to the folder's name. If a later comparison shows the same value, the names, contents and tags of all files in this folder are what they are today. It says nothing about dates.
    - If it says `DIFFERENT`, see [The copy is different](RECOVERY.md#the-copy-is-different). If it stops before comparing, see [Not an offline copy](RECOVERY.md#not-an-offline-copy).
    - Then open some files of every kind in the folder on your own drive, and a photo library if you have one. Don't open those on `Second Copy`: some apps change a file when they open it.
 6. If your own drive was already encrypted before you started, give it the new password now. In Disk Utility, click its name and choose **File > Change Password**. Enter the old password, then **Drive** from Sheet 1, exactly as written. Eject the drive, connect it again and unlock it from paper. If that fails, your files are safe on `Second Copy` and at Hetzner.
@@ -294,7 +294,7 @@ A backup counts only once you have restored it. Until the end of this step, don'
    - Type **Main**, Crypt, Salt and Restic from paper.
    - Choose the newest Hetzner snapshot, then the newest backup.
    - For the path, enter one small folder, for example `/Trips`.
-   - For the drive, type `THIS MAC` and wait for `RESTORE COMPLETE`. The new folder is in your home folder. Its name starts with `Part-`, because it holds only a part of the backup. Look at the files, then delete that folder.
+   - For the drive, type `THIS MAC` and wait for `SELECTED FILES RESTORED`. The new folder is in your home folder. Its name starts with `Part-`, because it holds only a part of the backup. Look at the files, then delete that folder.
 
 8. Prepare for a new Mac, so that you can install rrbackup even without GitHub:
    - In Finder, copy the `backup-main` folder from Downloads to `Second Copy`, including its `offline` folder. Rename the copy to `rrbackup-` and the first eight characters of the installer's SHA-256, for example `rrbackup-1a2b3c4d`.

@@ -272,6 +272,29 @@ def digest(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
+def old_records(path):
+    """A list of backups that nothing proves, or None. Whatever is wrong with it, that must never stop anything."""
+    try:
+        state = parsed(path.read_bytes()) if path.is_file() and not path.is_symlink() else None
+    except OSError:
+        return None
+    return state if valid(state) and state["snapshots"] else None
+
+
+def keep(path, raw):
+    """If this list of backups knows anything that the new one doesn't, keep a copy under a name of its own. It can be the
+    last thing that still knows of a backup that is gone."""
+    old = old_records(path)
+    if old and not follows(parsed(raw), old):
+        write_private(ROOT / f"kept-{digest(path.read_bytes())[:16]}.json", path.read_bytes())
+
+
+def replace_records(name, raw):
+    """Write one of this Mac's lists of backups. Nothing that the old one knows gets lost."""
+    keep(ROOT / name, raw)
+    write_private(ROOT / name, raw)
+
+
 def ask_digest(prompt):
     return re.sub(r"[\s-]", "", ask(prompt)).lower()
 
@@ -293,7 +316,7 @@ def proven_state():
         print("That value is from before the last backup. Continuing from there.")
     state = parsed(raw)
     require(valid(state) and state["snapshots"], "These records are damaged. See 'Inventory does not match' in RECOVERY.md.")
-    write_private(ROOT / "before.json", raw)
+    replace_records("before.json", raw)
     return state
 
 
@@ -315,14 +338,11 @@ def evidence(repository, *files):
 
     Nothing proves them. That is good enough for a warning, but never to accept or replace anything."""
     folders = [ROOT, *sorted(ROOT.parent.glob("rrbackup-old-*"))]
-    names = ("state.json", "shown.json", "showing.json", "before.json")
+    names = ("state.json", "shown.json", "showing.json", "before.json", "kept-*.json")
     found = {}
-    for path in [folder / name for folder in folders for name in names] + list(files):
-        try:
-            state = parsed(path.read_bytes()) if path.is_file() and not path.is_symlink() else None
-        except OSError:
-            continue
-        if valid(state) and state["repository"] == repository:
+    for path in [path for folder in folders for name in names for path in sorted(folder.glob(name))] + list(files):
+        state = old_records(path)
+        if state and state["repository"] == repository:
             for item in state["snapshots"]:
                 item = dict(dict(status_id=None, unread=None), **item)
                 found[item["id"], item["status_id"]] = item
@@ -335,9 +355,9 @@ def show_inventory():
     raw = (ROOT / "state.json").read_bytes()
     # A run can be cut off right before or after this value appears. With two copies, both this value and the one before
     # it are accepted then.
-    write_private(ROOT / "showing.json", raw)
+    replace_records("showing.json", raw)
     print("Inventory SHA-256:", digest(raw), flush=True)
-    write_private(ROOT / "shown.json", raw)
+    replace_records("shown.json", raw)
 
 
 def needed_state():
@@ -354,7 +374,7 @@ def packed(state):
 
 
 def save(state):
-    write_private(ROOT / "state.json", packed(state))
+    replace_records("state.json", packed(state))
 
 
 def describe_volume(path):
@@ -1085,6 +1105,14 @@ def backup():
             print(f"The backup of {item['time']} is marked {completeness(row)}. This Mac had not recorded that yet, because the\n"
                   "run that made it was cut off or was still going. It is recorded now.")
             item.update(status_id=row["status_id"], unread=row["unread"])
+    # Other records can know of backups that these two don't, for example after someone continued with an older inventory.
+    # Nothing proves those records, so the person decides. But then the result can't be called complete.
+    doubtful = doubt(box, dict(state, snapshots=state["snapshots"] + [entry(row) for row in extra]), rows) == MISSING
+    if doubtful:
+        print("Your value doesn't prove those, but other records on this Mac know them. A new backup changes none of the older\n"
+              "ones. But find out first what happened to those above.")
+        require(ask("Type ANYWAY to back up all the same, or press Return to stop: ") == "ANYWAY",
+                "Stopped. Nothing was changed. See 'Backups are missing' in RECOVERY.md.")
     if extra:
         accept(state, extra)
     before = numbered(rows)
@@ -1131,9 +1159,13 @@ def backup():
     if not checked or (datetime.date.today() - checked).days > 90:
         print("REMINDER: a full check is due. Run: rrbackup check")
     show_inventory()
+    older = ("\nOlder backups are missing or were changed, as the warning above says, and this inventory doesn't list them.\n"
+             "See 'Backups are missing' in RECOVERY.md.") if doubtful else ""
     if unread:
         raise Stop(f"INCOMPLETE. {record(number, new)} was saved without {len(unread):,} item(s) listed above.\n"
-                   "See 'Files could not be read' in RECOVERY.md.", 3)
+                   "See 'Files could not be read' in RECOVERY.md." + older, 3)
+    if doubtful:
+        raise Stop(f"BACKED UP, BUT OLDER BACKUPS ARE MISSING OR CHANGED. Write this line in your record:\n  {record(number, new)}{older}", 3)
     print(f"\nBACKUP COMPLETE. Write this line in your record:\n  {record(number, new)}")
 
 
@@ -1156,7 +1188,7 @@ def warn_if_unusual(old, new):
     files, total = old.get("total_files_processed", 0), old.get("total_bytes_processed", 0)
     if new["data_added"] > total / 4 and total > 10 ** 9 or new["total_files_processed"] < files * 3 / 4:
         print("WARNING: much more changed than usual since the last backup. If you didn't do that yourself,\n"
-              "see 'Unusual changes' in RECOVERY.md. Your older backups are untouched.")
+              "see 'Unusual changes' in RECOVERY.md. This backup changed none of your older ones.")
 
 
 def report_unread(unread):
@@ -1313,10 +1345,13 @@ def choose_and_restore(box, rows, state, reason, salvage=False):
     if salvage:
         print("\nRESTORED WITH COPIES KEPT ON THIS MAC. Every restored file was compared with the backup. But parts of it may\n"
               "have come from this Mac, so this doesn't show that everything needed is still online.")
-    elif row["unread"] == 0 and reason != MISSING:
-        print("\nRESTORE COMPLETE. Every restored file came from the online backup and was compared with it.")
-    else:
+    elif row["unread"] != 0 or reason == MISSING:
         print("\nRESTORED, BUT FILES MAY BE MISSING. Every restored file was compared with the backup.")
+    elif inside:
+        print("\nSELECTED FILES RESTORED. Each of them came from the online backup and was compared with it. This says nothing\n"
+              "about the rest of that backup.")
+    else:
+        print("\nRESTORE COMPLETE. Every restored file came from the online backup and was compared with it.")
     if row["unread"] != 0:
         print(f"That backup is marked {completeness(row)}. See 'Incomplete backups' in RECOVERY.md.")
     if inside:
@@ -1367,6 +1402,7 @@ def check(resume=False, data_only=False):
         stay_awake()
         box, rows = open_box(state)
         same_history(box, state, rows)
+        doubtful = doubt(box, state, rows) == MISSING
     path = ROOT / ("data.json" if data_only else "check.json")
     same = dict(repository=box.repository, ids=sorted(rows), stored=box.stored(), parts=PARTS)
     days = earlier_parts(path, same) if resume else {}
@@ -1406,8 +1442,12 @@ def check(resume=False, data_only=False):
             print("\nDATA CHECKED. All data of the backups that are online was downloaded in this run and was intact when\n"
                   "it was read. This doesn't prove that no backup is missing.")
         return
-    write_private(ROOT / "checked.txt", min(days.values()).encode())
     path.unlink()
+    if doubtful:
+        raise Stop("DATA CHECKED, BUT BACKUPS ARE MISSING OR CHANGED. All data of the backups that are online was intact when it\n"
+                   "was read. But other records on this Mac know more than your value proves, as the warning above says.\n"
+                   "See 'Backups are missing' in RECOVERY.md." + f"\n{runs}" * resume, 3)
+    write_private(ROOT / "checked.txt", min(days.values()).encode())
     backups = numbered(rows)
     if backups and backups[max(backups)]["unread"] != 0:
         print(f"\nNOTE: the newest backup is marked {completeness(backups[max(backups)])}. A check can't find files that\n"
@@ -1506,10 +1546,12 @@ def recover():
         require(not any(compare(state, rows)),
                 "This inventory does not match the online backup. See 'Verified recovery' in RECOVERY.md.")
         same_status(box, state, rows)
-        newest = max(state["snapshots"], key=lambda item: item["time"])
-        print(f"Every backup in the inventory is there, and no others. The newest in it is from {newest['time']}.")
+        backups = numbered(rows)
+        print("Every backup in the inventory is there, and no others. " + (
+            f"The newest in it: {record(max(backups), backups[max(backups)])}" if backups else "But none of them is a backup of a drive."))
         # An older inventory fits an older state of the online backup. So look at everything else that is at hand.
-        reason = doubt(box, state, rows, *sorted(path.parent.glob("Inventory-*.json")))
+        others = sorted(path.parent.glob("Inventory-*.json"))
+        reason = doubt(box, state, rows, *others)
         choose_and_restore(box, rows, state, reason)
         if os.path.lexists(ROOT / "state.json"):
             return
@@ -1521,7 +1563,9 @@ def recover():
             fresh = box.snapshots()
             require(set(fresh) == set(rows), CHANGED)
             same_status(box, state, fresh)
-            write_private(ROOT / "state.json", raw)
+            for other in others:
+                keep(other, raw)
+            replace_records("state.json", raw)
             print("This Mac now continues the backup. Next: rrbackup check")
 
 
@@ -1641,7 +1685,8 @@ def differences(one, two, done, top=True, inside=""):
     """Yield everything that differs. This only reads, and it never follows a link.
 
     What is the same goes into done["value"], one SHA-256 for all names, contents, tags and other attributes. It shows
-    later whether a copy is still what it was. done["old"] is the value that earlier versions made, without attributes."""
+    later whether a copy is still what it was. It is shown with a 2 in front. If what it covers ever changes, that number has
+    to change too. done["old"] is the value that earlier versions made, without attributes."""
     try:
         left, right = [{name for name in os.listdir(folder) if not mac_only(folder / name, top)} for folder in (one, two)]
     except OSError as error:
@@ -1795,8 +1840,9 @@ def compare_folders(offline=False):
         copy = volume_of(two)
         print(f"\nOFFLINE COPY VERIFIED. Write this line in your record:\n  {shown(two.relative_to(copy))}  on {shown(copy.name)}"
               f"  {done['files']:,} files  {size(done['bytes'])}\nand save the value below like that of your inventory.")
-    print("Contents SHA-256:", done["value"].hexdigest())
-    print(f"(Earlier versions of rrbackup showed this instead, which didn't cover tags: {done['old'].hexdigest()})")
+    print("Contents SHA-256: 2-" + done["value"].hexdigest())
+    print("A value without 2- in front is from an earlier version of rrbackup. It has to be the same as the one above without\n"
+          f"its 2-, or as this one, which covers names and contents but no tags: {done['old'].hexdigest()}")
 
 
 COMMANDS = {

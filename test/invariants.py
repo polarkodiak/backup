@@ -34,8 +34,8 @@ def quiet():
 class Backup(unittest.TestCase):
     def attempt(self, listings, new=B, count=1, checked=0, lost=()):
         """Run a backup against made-up answers. Returns what it printed, recorded and confirmed."""
-        state = dict(format=2, source="/Volumes/Test", uuid="drive", snapshots=[b.entry(A)])
-        box = Mock(lost=lost, unreadable=set())
+        state = dict(format=2, source="/Volumes/Test", uuid="drive", repository="a" * 64, snapshots=[b.entry(A)])
+        box = Mock(lost=lost, unreadable=set(), repository="a" * 64)
         box.confirm.return_value = B["status_id"]
         box.backup.return_value = (dict(snapshot_id=new["id"], total_files_processed=count, files_new=1, files_changed=0,
                                         total_bytes_processed=1, data_added=1), {})

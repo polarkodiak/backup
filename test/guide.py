@@ -157,6 +157,8 @@ class Person:
         self.open = set()
         self.blank, self.sets, self.limited, self.unsafe = None, 1, False, "the Mac may be infected" in losses
         self.trail, self.path, self.done, self.wrong = [], [], set(), []
+        # Whether the unsafe Mac is off the network, whether the storage can be reached from the internet, and with the everyday login.
+        self.isolated, self.reachable, self.everyday, self.keys_found, self.leaving = False, True, True, False, False
 
     def fail(self, what):
         """Note what is wrong here, and go on to see what else is."""
@@ -220,6 +222,9 @@ class Person:
                 except Message:
                     self.done.discard(key)
                     raise
+                if self.leaving:  # The rest of this section is for others.
+                    self.leaving = False
+                    break
         self.path.pop()
 
     def do(self, page, point):
@@ -244,6 +249,9 @@ class Person:
         if when and not when(self):
             self.trail.pop()
             return
+        if self.unsafe and not self.hidden and not self.isolated and isolate not in acts and acts != ["see"] \
+                and self.path and self.path[-1][1] in ("save-an-unlocked-drive", "the-mac-may-not-be-safe"):
+            self.fail("does something else while the Mac that may hold malware is still on the network")
         for act in acts:
             if act == "go":
                 for page_name, name in LINK.findall(sentence):
@@ -336,7 +344,67 @@ def new_passwords(*names):
         p.paper = p.paper | {f"{name} {p.sets}" for name in names}
         if p.unsafe:
             p.known |= {f"{name} {p.sets}" for name in names}
+            if not p.hidden:
+                p.fail("makes a password on the Mac that may hold malware")
     return act
+
+
+def isolate(p):
+    p.isolated = True
+
+
+def type_on_unsafe_mac(p):
+    """Whatever is typed there is known from then on. So it must open nothing else."""
+    name = "Temporary" if "**temporary**" in p.trail[-1] else "Drive"
+    if name != "Temporary":
+        p.fail("types a password that opens something else on the Mac that may hold malware")
+    if not p.isolated:
+        p.fail("types a password on a Mac that may hold malware and is on the network")
+    p.known.add(p.secret(name))
+
+
+def fill_rescue(p):
+    p.unlock("Rescue")
+    if "drive open" not in p.has:
+        p.fail("needs the drive that is still unlocked")
+    p.gain("Rescue files")
+
+
+def close_storage(p):
+    account(p)
+    p.reachable = p.everyday = False
+
+
+def end_connections(p):
+    """Only the provider can do this. It lasts only if nobody can open a new one meanwhile."""
+    account(p)
+    if p.opens["login"] in p.known:
+        if p.hidden:
+            return  # The person can't know yet that the new password isn't safe either.
+        p.fail("ends the open connections while someone knows a password for new ones")
+    if p.provider == "hetzner" and p.reachable:
+        p.fail("ends the open connections while the storage can still be reached")
+    p.traces.discard("an open connection")
+
+
+def open_storage(everyday):
+    """With an SSH key, someone can log in as soon as the storage can be reached."""
+    def act(p):
+        account(p)
+        if everyday and p.traces & {"SSH keys", "an open connection"} and not p.hidden:
+            p.fail("turns on the login to the backup, although an intruder may still get in")
+        p.reachable, p.everyday = True, p.everyday or everyday
+        if "SSH keys" in p.traces:
+            p.traces.add("an open connection")
+    return act
+
+
+def close_again(p):
+    if p.keys_found:
+        p.reachable = p.provider != "hetzner"
+        end_connections(p)
+        p.reachable = True
+        find_keys(p)
 
 
 def set_password(place, name):
@@ -402,6 +470,8 @@ def log_in(p):
     p.need("online")
     if not p.secret("Access") or p.secret("Access") != p.opens["login"]:
         p.fail("needs the Access password")
+    if not p.everyday:
+        p.fail("needs the login to the backup, which is turned off")
     if not p.readable("online"):
         p.fail("needs Crypt, Salt and Restic")
 
@@ -508,7 +578,12 @@ def find_keys(p, options=()):
     p.need("internet")
     if p.secret("Access") != p.opens["login"]:
         p.fail("needs the Access password")
+    if not p.reachable:
+        p.fail("needs the storage, which can't be reached")
+    p.keys_found = "SSH keys" in p.traces
     p.traces.discard("SSH keys")
+    if p.keys_found:  # Someone may have used one of them until now.
+        p.traces.add("an open connection")
 
 
 COMMANDS = {"restore": restored, "recover": recovered, "rescue": rescued, "reconnect": reconnected, "backup": backed_up, "start": started,
@@ -530,6 +605,14 @@ def install(p):
 
 def without_rrbackup(p):
     """The end of the recovery page: only restic, rclone and the sheets. Nothing else is possible then."""
+    words = " ".join(line for point in p.guide["RECOVERY.md"]["restore-without-rrbackup"] for line in point["text"])
+    if not p.everyday and "turn on **SSH Support** and **External Reachability** for your own sub-account only" in words:
+        p.everyday = True
+    if p.opens["login"] == "interim":
+        if "change it back to **Access** from Sheet 2" in words:
+            p.opens["login"] = "Access 1"
+        else:
+            p.fail("can't restore, because the storage has a password that isn't on paper")
     if p.readable("online") and p.opens["login"] in p.paper and not p.readable("drive"):
         make_drive(p)
         restored(p)
@@ -538,7 +621,7 @@ def without_rrbackup(p):
 
 def secure_mac(p):
     """The new one, for as long as the old one may not be safe or is gone."""
-    if p.unsafe and "drive open" in p.has:
+    if p.unsafe and "drive open" in p.has and not (p.isolated and last_password_lost(p)):
         p.fail("the drive is still connected to the Mac that may hold malware")
     p.gain("Mac")
     p.has -= {"records", "rrbackup", "Apple's tools"}
@@ -557,6 +640,7 @@ def new_storage(p):
         raise Unknown
     p.message = None
     p.gain("online")
+    p.reachable = p.everyday = True
     p.opens["online"], p.opens["login"] = p.secret("Keys"), p.secret("Access")
     p.gain("empty")
 
@@ -674,7 +758,8 @@ BRANCHES = {
 }
 # Links that lead only to some points of a section.
 POINTS = {
-    "do points 2 to 7 of [Erase a drive": range(2, 8), "do points 1 to 5 of [Lock someone out]": range(1, 6), "do the rest of [Lock someone out]": range(1, 13),
+    "do points 2 to 7 of [Erase a drive": range(2, 8), "do points 2 to 8 of [Erase a drive": range(2, 9),
+    "do points 1 to 5 of [Lock someone out]": range(1, 6), "do the rest of [Lock someone out]": range(1, 14),
     "do points 1 to 3 of [Replace the drive]": range(1, 4), "that is the new one from point 1 of [Replace the drive]": (1,), "do points 1 to 4 of [If the online backup is gone]": range(1, 5),
     "do points 3 to 6 of [Restore from Second Copy]": range(3, 7), "do points 2 and 3 of [Use a new Mac]": (2, 3), "do points 1 and 2 of [Lock someone out]": (1, 2),
     "do points 5 and 6 of [Use a new Mac]": (5, 6), "as in point 5 of [Use a new Mac]": (5, 6), "as in [Use a new Mac](#use-a-new-mac), point 5": (5, 6),
@@ -689,7 +774,18 @@ MEANINGS = [
     # Save your inventory
     (r"^The first time, and whenever you can't find", lambda p: not p.readable("Records"), "go", gain("Records"), set_password("Records", "Drive")),
     (r"^RUN rrbackup records", None, "run"), (r"^Eject the stick|^To use the copy", None, "see"),
-    # Save an unlocked drive
+    # Save an unlocked drive, and the same from an unsafe Mac
+    (r"^Use this only if the first two points of", None, "see"),
+    (r"^\*\*If this Mac may hold malware, turn off its Wi-Fi|^\*\*Turn off this Mac's Wi-Fi", lambda p: p.unsafe, isolate),
+    (r"^\*\*If this Mac may hold malware,\*\* do", lambda p: p.unsafe and not p.hidden, "go", lambda p: setattr(p, "leaving", True)),
+    (r"^If there is no internet connection, wait until", None, gain("internet")), (r"^Then do points 2 and 3 of \[Use a new Mac\]", None, "go"), (r"^If you can't install rrbackup there, change nothing", lacks("rrbackup"), lambda p: setattr(p, "limited", True)),
+    (r"^On the Mac you trust, run `rrbackup passwords`", None, "run"), (r"^Copy only its \*\*Drive\*\* onto a separate", None, new_passwords("Temporary")),
+    (r"^Each time, unplug every other drive from that Mac", None, "go"),
+    (r"^Name the first one `Rescue` and use the \*\*temporary", None, gain("Rescue"), lambda p: p.opens.update(Rescue=p.secret("Temporary"))),
+    (r"^Give the second one the name of the drive", None, make_drive), (r"^Then eject both\.|^Eject \*\*only `Rescue`|^Then shut the (unsafe )?Mac down|^Erase neither the old drive nor", None, "see"),
+    (r"^Connect only `Rescue` to the unsafe Mac and unlock it there", None, type_on_unsafe_mac), (r"^Open `Rescue` and press", None, fill_rescue),
+    (r"^Copy everything from `Rescue` to the second drive", None, need("Rescue files"), lambda p: (p.unlock("Rescue"), fill_drive(p), set_password("drive", "Drive")(p))),
+    (r"^Run `rrbackup compare` there too", None, "run"),
     (r"^The files may be readable only there", None, "see"), (r"^Take two sheets of paper and copy \*\*Drive", None, new_passwords("Drive")),
     (r"^If rrbackup isn't installed on this Mac", lacks("rrbackup"), "go"), (r"^In a second Terminal window, run", None, "run"),
     (r"^\*\*If you have another Mac that you trust,", None, "go", make_drive),
@@ -699,7 +795,7 @@ MEANINGS = [
     (r"^Only now may the old drive be ejected", None, lambda p: p.open & {"a comparison of the files that were copied by hand"} and p.fail("gives up the old drive before the copy was compared")),
     # The Mac may not be safe
     (r"^Eject and unplug every drive, unless", lambda p: not last_password_lost(p), lose("drive open")),
-    (r"^In that case, first do \[Save", last_password_lost, "go"), (r"^Then turn off Wi-Fi", None, "see"),
+    (r"^In that case, first do \[Save", last_password_lost, "go"),
     (r"^Continue on another Mac that you trust", None, "go"), (r"^(?!.*[Dd]on't erase).*[Ee]rase (the old|the|this) Mac", None, erase_old_mac),
     # Use a new Mac
     (r"^\*\*You have already started a new backup on this Mac", None, "see"),
@@ -725,7 +821,7 @@ MEANINGS = [
     # Restore from Second Copy
     (r"^\[Erase and encrypt it\].*, and give it exactly the same name", None, "go", make_drive),
     (r"^Connect `Second Copy` and unlock it with", None, lambda p: p.unlock("Second Copy")),
-    (r"^RUN rrbackup compare$", None, "run"), (r"^RUN read -r \"ONE\?Folder", None, lambda p: p.open.discard("a comparison of the files that were copied by hand")), (r"^Eject and unplug `Second Copy`", None, "see"),
+    (r"^RUN rrbackup compare$", None, "run"), (r"^RUN same_files", None, lambda p: p.open.discard("a comparison of the files that were copied by hand")), (r"^Eject and unplug `Second Copy`", None, "see"),
     (r"^In \[Replace the drive\].*, only the last point", None, replaced_by_hand),
     # Verified recovery
     (r"^RUN rrbackup recover", None, "run"), (r"^The rest is the same as in", None, "see"),
@@ -742,8 +838,12 @@ MEANINGS = [
     (r"^If you have neither, (ask Hetzner|open a ticket)", None, "see"),
     (r"^So (turn two-factor authentication off and on|untick)", known("second factor"), new_second_factor),
     (r"^Write the new (recovery key|secret or recovery code) on both", None, "see"),
-    (r"^Turn off \*\*External Reachability\*\* and \*\*SSH", None, clean("an open connection")), (r"^Delete none|^Delete nothing", None, "see"),
-    (r"^Say that someone may have had access to your Storagebox, and ask", None, clean("an open connection")),
+    (r"^Turn off \*\*External Reachability\*\* and \*\*SSH", None, close_storage), (r"^Delete none|^Delete nothing", None, "see"),
+    (r"^Click your username, then \*\*Password\*\*, and set a long new one", None, lambda p: p.opens.update(login="interim")),
+    (r"^Say that someone may have had access to (your Storagebox|this Storage Box), and ask", None, end_connections),
+    (r"^If (Hetzner|HostBrr) can't do it or doesn't answer", never, "go"), (r"^\*\*Leave everything off until", None, "see"),
+    (r"^Turn on \*\*SSH Support.* again, but \*\*only for the Storage Box itself", None, open_storage(False)),
+    (r"^Turn on \*\*SSH Support.* for your own sub-account", None, open_storage(True)), (r"^Someone may have logged in with one of them", None, close_again),
     (r"^If backups were deleted or damaged, or may have been", None, no_new_snapshots), (r"^If you turned off automatic snapshots", None, "see"),
     (r"^Remove everything you don't recognize|^Delete everything there that you didn't make", None, clean("other ways in")),
     (r"^On a Mac you trust, with \[rrbackup installed\]", None, "see"), (r"^If you have none, first do points 2 and 3", lambda p: p.unsafe and not p.hidden or not p.has >= {"Mac", "rrbackup"}, "go"),
@@ -802,9 +902,11 @@ MEANINGS = [
     (r"^Rename that folder, for example|^Until then, you can \[restore without|^Run `rrbackup backup` again\.|^Then run `rrbackup backup` again and type", None, "see"),
     (r"^If the newest backup isn't yours|^\*\*You (made it|added it yourself)|^\*\*It is there at the first setup|^Then run `rrbackup start` again", None, "see"),
     (r"^Ask \w+ to tell you what is in the folder|^The keys are renamed|^Someone who is already connected|^Look for the missing files in an older", None, "see"),
+    (r"^But anyone can rename a folder|^Type `ANYWAY` only if you know why|^A \[new backup\]\(#start-a-new-backup\) ends that|^If the last line isn't `This backup is marked", None, "see"),
     (r"^To get a complete backup, see|^If the message was `Operation not permitted`|^Quit apps that use the drive, run", None, "see"),
     (r"^\*\*`macOS doesn't say which", None, replug),
     (r"^If you have replaced it, run|^Run `rrbackup restore`, press Return for everything, and compare|^\[erase an empty drive\]", None, "see"),
+    (r"^\*\*If you have done the first points of|^Check in Hetzner Console that a snapshot from before|^Then turn on \*\*SSH Support|^In DirectAdmin, change it back to", None, "see"),
     (r"^See \[Server identity\]|^Compare dates and IDs with your|^RUN read -r \"SID|^\[Erase an empty drive\].*Case-sensitive", None, "see"),
     (r"^This removes the program|^RUN sudo rm -rf /Library|^Remove the records only if|^First open your files on another|^RUN rm -rf ~/.rrbackup", None, "see"),
     (r"^\| `(What setup created online|This backup is from a case|is complete was changed|Operation not permitted|An access control list|These backups were made from|only in the copy|The drive changed)", None, "see"),
@@ -854,6 +956,8 @@ def judge(p):
         if not p.readable(place):
             p.fail(f"{place} was never replaced")
     for thing, secret in p.opens.items():
+        if thing == "Rescue":  # Its password is known, and it opens nothing else.
+            continue
         if thing != "snapshots" and secret in p.known:
             p.fail(f"someone else can still use the password of: {thing}")
         elif thing not in ("snapshots", "account") and secret not in p.paper:

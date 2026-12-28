@@ -21,6 +21,7 @@ jobs:
         run: |
           /usr/bin/python3 test/docs.py
           /usr/bin/python3 test/guide.py
+          /usr/bin/python3 test/by_hand.py
           /usr/bin/python3 test/matrix.py
           /usr/bin/python3 test/invariants.py
           /usr/bin/python3 test/refusals.py
