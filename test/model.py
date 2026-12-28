@@ -445,10 +445,38 @@ def simulated(world):
 
 # What must be true ------------------------------------------------------------------
 
+def no_false_alarm(world, output, evidence, online, there):
+    """Someone who has seen warnings without a reason ignores the one that matters. So each has to be true as well."""
+    paragraphs = re.split(r"(?=WARNING: |Other records know )", output)[1:]
+    outlived = any(tag[3:] not in online.rows for row in online.rows.values() for tag in row["tags"] if tag.startswith("of-"))
+    wrong = bool(online.broken) or outlived or any(there.get(sid) != note for sid, note in evidence.items())
+    for text in paragraphs:
+        ids = [sid for sid in re.findall(r"  ID ([0-9a-f]{8})", text.split("See 'Backups are missing'")[0])]
+        first = text.splitlines()[0]
+        true = [reason for words, reason in {
+            "This login also accepts SSH keys": world.had_keys,
+            "This login has a folder for SSH keys that can't be read": "" in world.online.ssh,
+            "an entry about a backup is damaged online": re.sub(".*read: |[.].*", "", first) in {sid[:8] for sid in online.broken},
+            "these backups are on record but are missing": bool(ids) and set(ids) <= {sid[:8] for sid in evidence if sid not in there},
+            "gone, although the notes about them are still there": outlived,
+            "The note about whether the backup of": any(there.get(sid, note) != note for sid, note in evidence.items()),
+            "backups are missing or were changed": wrong,
+            "Other records know backups that are gone": wrong,
+            "this Mac's clock says": any(b.moment(row) >= world.clock for row in online.rows.values()),
+            "much more changed than usual": True,  # invariants.py tries the limits.
+            "the newest backup is not known to be complete": bool(online.drives()) and online.note(online.drives()[-1])[1] != 0,
+            "holds only one part of a backup": first.startswith("WARNING: Part-"),
+            "is from a restore that did not finish": first.startswith("WARNING: Unfinished-"),
+        }.items() if words in first]
+        truth(true, f"The model doesn't know this warning: {first}")
+        truth(true[0], f"A warning without a reason: {first}")
+
+
 def judge(world, mac, text, output, before, evidence, online, there, chosen=None, wanted=None, folder=None):
     """Compare what rrbackup said with what really happened. before is what this Mac's records said, evidence is what any
     record at hand said, and there is what was online."""
     command, now = text.split()[0], mac.known()
+    no_false_alarm(world, output, evidence, online, there)
     # These two go by the records that the person's value proves. All others have to look at everything they can find.
     if command in ("backup", "check") and "--data-only" not in text:
         evidence = before
@@ -527,6 +555,7 @@ class Story:
     def act(self, mac, text, cut=None, **answers):
         w = self.w
         online = w.snapshots[sorted(w.snapshots)[int(answers["snapshot"]) - 1]] if "snapshot" in answers else w.online
+        w.had_keys = bool(w.online.ssh.get(""))
         before, there, all_of_it = mac.known(), online.there(), self.everything(mac)
         evidence = mac.evidence(online.repository, Path(answers["file"]).parent if "file" in answers else None)
         output, status, cut = w.command(mac, text, stop_at=cut, **answers)

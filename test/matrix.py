@@ -144,7 +144,9 @@ def forms(password):
     name, body = password.split("1-", 1)
     return (password, password.lower(), password.replace("-", ""), password.replace("-", " "), password.upper(), "  " + password + " ",
             body, body.replace("-", " "), body.replace("-", ""), body.replace("-", "").upper(), body.replace("0", "o").replace("1", "l"),
-            password[:-1], password[:-6], password[:30] + password[31:], name + "l-" + body)
+            password[:-1], password[:-6], password[:30] + password[31:], name + "l-" + body,
+            # Without its name and with a mistake, only the groups of four show what it is.
+            body[:-1] + ("2" if body[-1] != "2" else "3"), body[:-3], body.replace("-", " ")[:-6])
 
 
 def questions(w, text, **answers):

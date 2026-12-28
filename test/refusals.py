@@ -939,9 +939,19 @@ def connection():
                 output = w.command(mac, "restore", number="1")[0]
                 assert "FILES MAY BE MISSING" in output and not w.offered and "WARNING: backups are missing or were changed" in output, output
             w.stops("reconnect", "Something in the online backup is damaged", mac=new, matches="MATCHES")
+            # Nothing starts anew in storage that holds something damaged, even if nothing else is left there.
+            kept = dict(w.online.rows)
+            w.online.rows.clear()
+            other = model.Mac(w.base, "other")
+            other.root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            state = dict(w.mac.state(), snapshots=[])
+            (other.root / "state.json").write_text(json.dumps(state))
+            (other.root / "state.json").chmod(0o600)
+            w.stops("start", "Something in the online backup is damaged", mac=other)
+            w.online.rows.update(kept)
             # Whatever else can't be read concerns all of them.
             with patch.object(w, "restic", lambda *args: (1, b"", b"ERROR : index/ab: failed to authenticate decrypted block\n" * 3)):
-                w.stops("list", "Data in the online backup is damaged")
+                assert "an entry about" not in w.stops("list", "Data in the online backup is damaged")
             w.online.rows.clear()
             w.stops("list", "no backups of a drive here yet", "can't be read")
     with case() as w:
