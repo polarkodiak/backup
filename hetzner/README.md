@@ -22,7 +22,7 @@ Do the steps in order and finish each one before starting the next. If you see s
 ## What you need
 
 - Your Mac and the external drive with your files.
-- An empty external drive, **at least twice as large** as the space your files use. It becomes your offline copy, `Second Copy`. Everything on it will be erased. It needs twice the space because you never delete the old copy before a new one next to it has proven itself.
+- An empty external drive, **at least twice as large** as the space your files use. It becomes your offline copy, `Second Copy`. Everything on it will be erased. A larger one lasts longer: you add a full copy regularly and keep the older ones. When it is full, you need an additional drive.
 - One more empty external drive, only if yours is not APFS (Encrypted) yet. Look in Disk Utility, as in [step 4](#step-4-encrypt-your-drives). Your files move to it, and your old drive stays untouched.
 - A small USB stick for a copy of your backup records. It will be erased.
 - Paper, a pen and four envelopes. A notebook for your backup record.
@@ -49,7 +49,9 @@ Do the steps in order and finish each one before starting the next. If you see s
    xcode-select --install
    ```
 
-3. If Downloads already holds a folder or ZIP named `backup-main`, move it to the Trash. Then open [this repository's main page](https://github.com/polarkodiak/backup) in your browser. Click **Code**, then **Download ZIP**. In Downloads, double-click the ZIP if there is no folder named `backup-main` yet.
+3. Get the program:
+   - **For the first installation and for every new version:** if Downloads already holds a folder or ZIP named `backup-main`, move it to the Trash. Then open [this repository's main page](https://github.com/polarkodiak/backup) in your browser. Click **Code**, then **Download ZIP**. In Downloads, double-click the ZIP if there is no folder named `backup-main` yet.
+   - **To install the same version again,** for example on a new Mac: don't download it, because a new download can be a newer version with a different SHA-256. Copy the `backup-main` folder from `Second Copy` to Downloads. If you haven't done step 8 yet, use the folder that is still in Downloads.
 
 4. Go to that folder. If macOS asks whether Terminal may access Downloads, click **Allow**.
 
@@ -57,19 +59,19 @@ Do the steps in order and finish each one before starting the next. If you see s
    cd ~/Downloads/backup-main
    ```
 
-5. Check the installer with a SHA-256 that **doesn't come from GitHub**. Someone who takes over the GitHub account could change the program and this page together. Get the value from whoever reviewed the program or gave it to you, for example by phone or message. Every version has its own. Run this, enter the value and press Return:
+5. Check the installer. You need its SHA-256, a value of 64 characters, and it must **not come from GitHub**:
+   - **For the first installation and for every new version:** get it from whoever reviewed the program or gave it to you, for example by phone or message. Every version has its own.
+   - **To install the same version again:** take it from Sheet 2. If you haven't done step 8 yet, use the value you were given.
+
+   Run this, enter the value and press Return. Spaces and capitals don't matter.
 
    ```sh
-   read -r "SUM?SHA-256 from outside GitHub: "; echo "$SUM  install.sh" | shasum -a 256 -c
+   read -r "SUM?SHA-256 of the installer: "; echo "${SUM// /}  install.sh" | shasum -a 256 -c
    ```
 
-   The answer must be exactly `install.sh: OK`. If it isn't, stop and install nothing. Delete the folder and the ZIP, and ask whoever gave you the value.
+   The answer must be exactly `install.sh: OK`. If it isn't, enter the value once more, in case of a typing mistake. If it still isn't, **install nothing**, delete this folder and ask whoever gave you the value.
 
-   If nobody can give you a value, the one on this page detects only a damaged download. You then trust the GitHub account alone:
-
-   ```sh
-   echo "f40c946e4a51eb508cec8bce77a5afe775071a5a613881c7f5443292334766c8  install.sh" | shasum -a 256 -c
-   ```
+   Don't install without this check. This page shows no value, because someone who takes over the GitHub account could change the program and this page together.
 
 6. Install. Type your Mac login password when asked. Nothing appears as you type.
 
@@ -288,7 +290,22 @@ A backup counts only once you have restored it. Until the end of this step, don'
    - For the path, enter one small folder, for example `/Trips`.
    - Restore to `Second Copy` and wait for `RESTORE COMPLETE`.
 
-8. In Finder, copy the `backup-main` folder from Downloads to `Second Copy`, including its `offline` folder, so that you can install rrbackup even without GitHub. A Mac that has never had Apple's command line tools still needs the internet once to get them. Then eject and unplug `Second Copy`. It is now your offline copy. Keep it in another building if you can.
+8. Prepare for a new Mac, so that you can install rrbackup even without GitHub:
+   - In Finder, copy the `backup-main` folder from Downloads to `Second Copy`, including its `offline` folder.
+   - On both copies of Sheet 2, write `Installer` and the SHA-256 that you used in step 2, in groups of four characters. It isn't secret.
+   - Now check the folder on `Second Copy` with the value on paper. Run these one at a time:
+
+   ```sh
+   cd "/Volumes/Second Copy/backup-main"
+   ```
+
+   ```sh
+   read -r "SUM?SHA-256 of the installer: "; echo "${SUM// /}  install.sh" | shasum -a 256 -c
+   ```
+
+   Type the value from Sheet 2. Then run the second command again and type it from the other copy of Sheet 2. The answer must be `install.sh: OK` both times. If it isn't, compare the paper with the value you used in step 2.
+
+   Close the Terminal window, because it keeps `Second Copy` in use. Then eject and unplug `Second Copy`. It is now your offline copy. Keep it in another building if you can. A Mac that has never had Apple's command line tools still needs the internet once to get them.
 9. Put each sheet in its own envelope and hide or lock them away:
    - Keep the two copies of each sheet in two different buildings.
    - Keep Sheet 1 and Sheet 2 apart.
@@ -340,7 +357,7 @@ sudo /Library/RRBackup/tools/rclone selfupdate
 rrbackup list
 ```
 
-To update rrbackup itself, repeat [step 2](#step-2-install-rrbackup) with a new download. It needs the SHA-256 of the new version from outside GitHub. Afterwards, copy the new `backup-main` folder to `Second Copy`, as in point 8 of [step 8](#step-8-prove-that-you-can-restore). The update also puts back the restic and rclone versions listed in the installer, so run the commands above afterwards. Your records and your backup stay as they are. Don't run `rrbackup start` again.
+To update rrbackup itself, repeat [step 2](#step-2-install-rrbackup) with a new download and the SHA-256 of the new version. Afterwards, repeat point 8 of [step 8](#step-8-prove-that-you-can-restore): replace the `backup-main` folder on `Second Copy`, and on both copies of Sheet 2 cross out the old SHA-256 and write the new one. The update also puts back the restic and rclone versions listed in the installer, so run the commands above afterwards. Your records and your backup stay as they are. Don't run `rrbackup start` again.
 
 ### What is not backed up
 

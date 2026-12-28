@@ -122,31 +122,35 @@ class Records(unittest.TestCase):
     def test_default_restore(self):
         for unread in (1, None):
             with patch("builtins.input", return_value=""), quiet(), self.assertRaises(b.Stop):
-                b.choose_and_restore(Mock(), rows(A, dict(B, unread=unread)), None)
+                b.choose_and_restore(Mock(), rows(A, dict(B, unread=unread)), None, None)
 
     def test_missing_backups(self):
-        """Anything missing or changed is noticed when restoring, with and without records, but only once."""
+        """Any difference is noticed when restoring, with and without records, and each problem is shown once."""
         full = dict(format=2, snapshots=[b.entry(A), b.entry(B)])
-        for state, lost, online, warnings in (
-                (full, (), (A, B), 0), (full, (), (A, B, C), 0), (None, (), (A,), 0),
-                (full, (), (A,), 1), (full, {B["id"]}, (A,), 1), (full, {C["id"]}, (A, B), 1), (None, {B["id"]}, (A,), 1),
-                (full, (), (dict(A, status_id=None, unread=None), B), 1), (full, (), (A, dict(B, unread=1)), 1),
-                (dict(full, snapshots=[b.entry(dict(A, status_id=None, unread=None)), b.entry(B)]), (), (A, B), 0)):
+        no_note = dict(status_id=None, unread=None)
+        for state, lost, online, reason in (
+                (full, (), (A, B), None), (full, (), (A, B, C), b.UNKNOWN), (None, (), (A,), b.NO_RECORDS),
+                (full, (), (A,), b.MISSING), (full, (), (A, C), b.MISSING), (full, {B["id"]}, (A,), b.MISSING),
+                (full, {C["id"]}, (A, B), b.MISSING), (None, {B["id"]}, (A,), b.MISSING),
+                (full, (), (dict(A, **no_note), B), b.MISSING), (full, (), (A, dict(B, unread=1)), b.MISSING),
+                (dict(full, snapshots=[b.entry(dict(A, **no_note)), b.entry(B)]), (), (A, B), None)):
             with self.subTest(lost=lost, online=[(x["id"][0], x["unread"]) for x in online]), quiet() as out:
-                self.assertEqual(b.gaps(Mock(lost=set(lost)), state, rows(*online)), bool(warnings))
-                self.assertEqual(out.getvalue().count("WARNING"), warnings)
+                self.assertIs(b.doubt(Mock(lost=set(lost)), state, rows(*online)), reason)
+                self.assertEqual(out.getvalue().count("WARNING"), reason is b.MISSING)
 
-    def test_no_default_if_incomplete(self):
-        for incomplete, accepted in ((False, True), (True, False)):
-            with patch("builtins.input", side_effect=["", EOFError]), quiet() as out:
-                self.assertRaises(EOFError if accepted else b.Stop, b.choose_and_restore, Mock(), rows(A, B), None, incomplete)
-            self.assertEqual("backups are missing or were changed" in out.getvalue(), incomplete)
+    def test_newest_only_without_doubt(self):
+        """Return chooses the newest backup only if the list online is exactly the one in the records."""
+        for reason in (None, b.UNKNOWN, b.NO_RECORDS, b.MISSING):
+            with self.subTest(reason=reason), patch("builtins.input", side_effect=["", EOFError]), quiet() as out:
+                self.assertRaises(b.Stop if reason else EOFError, b.choose_and_restore, Mock(), rows(A, B), None, reason)
+                self.assertEqual("You chose: Backup 2 " in out.getvalue(), not reason)
+                self.assertIn(reason or "You chose", out.getvalue())
 
     def test_gaps(self):
         box = Mock()
         box.restic.return_value = json.dumps([dict(snapshot=r["id"], matches=[dict(path="/Volumes/Test/x")])
                                               for r in (A, C)])
-        with patch.object(b, "open_any", return_value=(box, rows(A, B, C), False)), patch.object(b, "load"), \
+        with patch.object(b, "open_any", return_value=(box, rows(A, B, C), None)), patch.object(b, "load"), \
              patch("builtins.input", return_value="x"), quiet() as out:
             b.find()
         self.assertIn("backups 1, 3", out.getvalue())

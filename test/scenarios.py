@@ -241,8 +241,12 @@ def lost_mac(c):
     c.backup()
     c.forget_mac()
     c.run("backup", status=1, has="rrbackup recover")
-    seen = c.run("restore", *c.login, *c.secrets(), NEWEST, ALL, ("own disk: ", c.spare.name),
-                 has=("passwords are enough", "RESTORE COMPLETE"))
+    # Without records it can't know which backup was the last one, so it offers none.
+    c.run("restore", *c.login, *c.secrets(), ("number you want: ", ""), status=1, lacks=("press Return for 1", "WARNING"),
+          has=("passwords are enough", "This Mac has no records of this backup", "no backup with that number"))
+    seen = c.run("restore", *c.login, *c.secrets(), ("number you want: ", "1"), ALL, ("own disk: ", c.spare.name),
+                 has=("You chose: Backup 1 ", "RESTORE COMPLETE", "Restored from: Backup 1 "))
+    assert seen.index("You chose: ") < seen.index("Path to restore") < seen.index("Restoring to ")
     same(c.source, c.restored(seen))
     c.run("find", ("*.jpg: ", "day*"), *c.login, *c.secrets(), has="/Trips/Day One.txt   (backup 1)")
 
@@ -430,8 +434,11 @@ def old_records(c):
     c.saved[c.home] = value
     c.backup(("to stop: ", ""), status=1, has=("from before the last backup", "Nothing was changed"))
     c.records.write_bytes(old)
-    c.run("restore", *c.secrets(), NEWEST, ("for everything: ", "/Trips"), ("own disk: ", c.spare.name),
-          has=("no record of", "RESTORE COMPLETE"))
+    # A backup that this Mac doesn't know is not offered as the newest one either.
+    c.run("restore", *c.secrets(), ("number you want: ", ""), status=1, lacks=("press Return for 2", "WARNING"),
+          has=("no record of", "choose one yourself", "The newest complete one is 2.", "no backup with that number"))
+    c.run("restore", *c.secrets(), ("number you want: ", "2"), ("for everything: ", "/Trips"), ("own disk: ", c.spare.name),
+          has=("no record of", "You chose: Backup 2 ", "RESTORE COMPLETE", "Restored from: Backup 2 "))
     c.backup(("to stop: ", ""), status=1, has="Nothing was changed")
     c.backup(("to stop: ", "MINE"), has="Backup 3 ")
     value = c.saved[c.home]
@@ -824,7 +831,8 @@ def damaged(c):
     (c.source / "later.bin").unlink()
     same(c.source, c.restored(seen))
     c.forget_mac()
-    c.run("rescue", *steps, has="RESTORE COMPLETE", lacks="an older or different one")
+    steps = (*steps[:7], ("number you want: ", "1"), *steps[8:])
+    c.run("rescue", *steps, has=("no records of this backup", "RESTORE COMPLETE"), lacks="an older or different one")
     # Later this Mac has a newer backup elsewhere. The old box can still be opened.
     c.records.write_text(json.dumps(dict(
         format=1, login="u7-sub1", source=str(c.source), uuid="other", repository="a" * 64,
@@ -833,6 +841,22 @@ def damaged(c):
     c.run("rescue", *steps[:7], ("to stop: ", ""), status=1, has=("an older or different one", "Nothing was changed"))
     c.run("rescue", *steps[:7], ("to stop: ", "OTHER"), *steps[7:], has="RESTORE COMPLETE")
     assert before == sorted(str(p) for p in c.store.rglob("*")), "rescue changed something"
+
+
+def rehearsal(c):
+    """The last part of step 8 for Hetzner, answered as the guide says."""
+    c.start()
+    c.backup()
+    snapshot = c.store / ".zfs/snapshot/2026-12-24T03-00-00"
+    shutil.copytree(c.folder, snapshot / b.FOLDER)
+    for path in [snapshot] + list(snapshot.rglob("*")):
+        path.chmod(0o500 if path.is_dir() else 0o400)
+    main = Server(c.work, MAIN, c.pw["Main"], c.store.parent)
+    c.others.append(main)
+    c.servers[MAIN] = (main.port, main.pin)
+    seen = c.run("rescue", ("u123456: ", MAIN), ("mac-drive: ", ""), *c.secrets("Main"), ("the problem: ", "1"), NEWEST,
+                 ("for everything: ", "/Trips"), ("own disk: ", c.spare.name), has="RESTORE COMPLETE", lacks=("WARNING", "no record"))
+    same(c.source / "Trips", c.restored(seen) / "Trips")
 
 
 def wrong_answers(c):
@@ -1202,8 +1226,8 @@ SCENARIOS = (interrupted, setup_interrupted, comparing, changed_inventory, inven
              sample_interrupted, interrupted_check, routine, ssh_keys, new_mac, wrong_passwords, attacked, finding,
              damaged, old_records, restore_choices, capitals, lost_mac, drive_replaced, damaged_records,
              typed_from_paper, wrong_answers, protected, guide_commands, few_connections, occupied, earlier_version,
-             cut_off, rewritten)
-ONLY = {few_connections: HOSTBRR, earlier_version: HETZNER}
+             cut_off, rewritten, rehearsal)
+ONLY = {few_connections: HOSTBRR, earlier_version: HETZNER, rehearsal: HETZNER}
 
 
 def attempt(scenario, provider, base, volumes):
@@ -1222,6 +1246,8 @@ def attempt(scenario, provider, base, volumes):
 
 
 def main():
+    written = {name for name, item in globals().items() if getattr(getattr(item, "__code__", None), "co_varnames", ())[:1] == ("c",)}
+    assert written == {scenario.__name__ for scenario in SCENARIOS}, "A scenario is not in the list, so it would never run"
     if MAC and os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
         sys.exit("On a Mac this test runs only on GitHub's disposable machines.")
     chosen = [(s, p) for s in SCENARIOS for p in b.PROVIDERS.values() if s not in ONLY or ONLY[s] is p]

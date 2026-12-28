@@ -767,14 +767,25 @@ def same_status(box, state, rows):
         raise Stop(problem + "\nSee 'Backups are missing' in RECOVERY.md.")
 
 
-def gaps(box, state, rows, **place):
-    """Warn if backups or the notes about them are gone or changed. Restoring stays possible, but then the newest
-    backup that is left may not be the newest there was, so the person has to choose."""
-    missing = compare(state, rows, **place)[0] if state else []
+# Why a restore doesn't offer the newest backup online by itself.
+MISSING = ("WARNING: backups are missing or were changed, so your last backup may not be in this list.\n"
+           "Compare date and ID with your written record. The numbers can differ from it now.")
+UNKNOWN = ("This Mac has no record of some of these backups, so choose one yourself.\n"
+           "Compare number, date and ID with your written record.")
+NO_RECORDS = ("This Mac has no records of this backup, so it can't tell whether your last one is in this list.\n"
+              "Compare number, date and ID with your written record. If yours is newer, some are missing.")
+
+
+def doubt(box, state, rows, **place):
+    """Compare the backups online with this Mac's records before a restore. Restoring always stays possible, but
+    unless both are exactly the same, the person has to choose a backup. Returns the reason, or None."""
+    missing, extra = compare(state, rows, **place) if state else ([], [])
     problems = note_problems(set(box.lost) - {item["id"] for item in missing}, state, rows)
     for problem in problems:
         print(f"\nWARNING: {problem}\nSee 'Backups are missing' in RECOVERY.md.")
-    return bool(missing or problems)
+    if missing or problems:
+        return MISSING
+    return (UNKNOWN if extra else None) if state else NO_RECORDS
 
 
 def same_history(box, state, rows):
@@ -1000,33 +1011,31 @@ def relative(path, row):
 
 
 def open_any(state):
-    """Open the backup with or without this Mac's own records, and say whether anything is missing."""
+    """Open the backup with or without this Mac's own records. The last value is a reason to doubt the list, or None."""
     if state and state["snapshots"]:
         box, rows = open_box(state)
-        return box, rows, gaps(box, state, rows)
+        return box, rows, doubt(box, state, rows)
     print("This Mac has no records of a backup. That's fine: the passwords are enough.")
     provider = PROVIDERS[ask_provider()]
     box = connect(provider, ask_login(provider))
     box.identity()
     rows = box.snapshots()
-    print("Compare the newest backup below with your written record. If yours is newer, some are missing.")
-    return box, rows, gaps(box, None, rows)
+    return box, rows, doubt(box, None, rows)
 
 
 def restore():
     state = load()
-    box, rows, incomplete = open_any(state)
-    choose_and_restore(box, rows, state, incomplete)
+    box, rows, reason = open_any(state)
+    choose_and_restore(box, rows, state, reason)
 
 
-def choose_and_restore(box, rows, state, incomplete=False):
-    """incomplete says that backups are missing or were changed. Then none of them is offered as the newest."""
+def choose_and_restore(box, rows, state, reason):
+    """The newest backup is offered only if it is complete and there is no reason to doubt the list."""
     backups = show(rows)
     newest = max(backups)
-    if incomplete:
-        print("\nWARNING: backups are missing or were changed, so your last backup may not be in this list.\n"
-              "Compare date and ID with your written record. The numbers can differ from it now.")
-    if backups[newest]["unread"] == 0 and not incomplete:
+    if reason:
+        print("\n" + reason)
+    if backups[newest]["unread"] == 0 and not reason:
         answer = input(f"Backup number, or press Return for {newest}, the newest: ").strip() or str(newest)
     else:
         complete = [number for number, row in backups.items() if row["unread"] == 0]
@@ -1036,6 +1045,7 @@ def choose_and_restore(box, rows, state, incomplete=False):
         answer = input("Type the backup number you want: ").strip()
     require(answer.isdecimal() and int(answer) in backups, "There is no backup with that number.")
     row = backups[int(answer)]
+    print(f"You chose: {record(int(answer), row)}")
     require(len(row["paths"]) == 1 and row["paths"][0].startswith("/"), "rrbackup did not make that backup.")
     inside = input("Path to restore, like /Trips/Day One.jpg, or press Return for everything: ")
     inside = relative(inside, row).rstrip("/") if inside.strip() else ""
@@ -1065,13 +1075,13 @@ def choose_and_restore(box, rows, state, incomplete=False):
     require(not uuid or inspect_volume(parent) == uuid, CHANGED_TARGET)
     target = box.restore(row, parent, inside)
     require(not uuid or inspect_volume(parent) == uuid, CHANGED_TARGET)
-    if row["unread"] == 0 and not incomplete:
+    if row["unread"] == 0 and reason != MISSING:
         print("\nRESTORE COMPLETE. Every restored file was compared with the backup.")
     else:
         print("\nRESTORED, BUT FILES MAY BE MISSING. Every restored file was compared with the backup.")
     if row["unread"] != 0:
         print(f"That backup is marked {completeness(row)}. See 'Incomplete backups' in RECOVERY.md.")
-    if incomplete:
+    if reason == MISSING:
         print("Your last backup may be another one that is gone. See 'Backups are missing' in RECOVERY.md.")
     print(f"Restored from: {record(int(answer), row)}")
     print(f"Your files are in {shown(target)}")
@@ -1210,10 +1220,10 @@ def rescue():
         require(input("Type OTHER if you want that one, or press Return to stop: ") == "OTHER",
                 "Stopped. Nothing was changed.")
     rows = box.snapshots()
-    incomplete = gaps(box, state if same else None, rows, place="this Hetzner snapshot")
-    if incomplete:
+    reason = doubt(box, state if same else None, rows, place="this Hetzner snapshot")
+    if reason == MISSING:
         print("That is normal if you made those backups after this Hetzner snapshot. If you didn't, try another one.")
-    choose_and_restore(box, rows, state, incomplete)
+    choose_and_restore(box, rows, state, reason)
 
 
 def recover():
@@ -1231,7 +1241,7 @@ def recover():
             "This inventory does not match the online backup. See 'Verified recovery' in RECOVERY.md.")
     same_status(box, state, rows)
     print("Every backup in the inventory is there, and no others.")
-    choose_and_restore(box, rows, state)
+    choose_and_restore(box, rows, state, None)
     if not os.path.lexists(ROOT / "state.json"):
         print("\nThis Mac has no records yet. Open the restored files first and see that they are right.")
         if input("Type ADOPT to continue this backup on this Mac, or press Return to finish: ") == "ADOPT":

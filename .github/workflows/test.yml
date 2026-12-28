@@ -22,13 +22,8 @@ jobs:
           /usr/bin/python3 test/docs.py
           /usr/bin/python3 test/invariants.py
       - name: Install as the guide says
-        run: |
-          for guide in hetzner hostbrr; do
-            sum=$(sed -n 's/^ *echo "\([0-9a-f]\{64\}\)  install\.sh" | shasum -a 256 -c$/\1/p' "$guide/README.md")
-            test "${#sum}" -eq 64
-            echo "$sum  install.sh" | shasum -a 256 -c
-          done
-          sh install.sh --save-downloads
+        # The first step has tried the guide's check of the installer, with right and wrong values.
+        run: sh install.sh --save-downloads
       - name: Test the installed program, drives and updates
         env:
           RRBACKUP: /Library/RRBackup/rrbackup

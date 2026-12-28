@@ -1,4 +1,4 @@
-"""Check the guides against the program. With --write, first update the SHA-256 values."""
+"""Check the guides against the program. With --write, first update the program's SHA-256 in install.sh."""
 import hashlib
 from pathlib import Path
 import re
@@ -25,13 +25,13 @@ def digest(name):
     return hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
 
 
-def set_value(name, pattern):
-    path, value = ROOT / name, digest("backup.py" if name == "install.sh" else "install.sh")
-    text, count = re.subn(pattern, lambda m: m[1] + value + m[2], path.read_text())
-    assert count == 1, f"{name} must hold its SHA-256 once"
+def check_program_sum():
+    path = ROOT / "install.sh"
+    text, count = re.subn(r"(?m)^SUM_RRBACKUP=\S+$", "SUM_RRBACKUP=" + digest("backup.py"), path.read_text())
+    assert count == 1, "install.sh must hold the SHA-256 of backup.py once"
     if "--write" in sys.argv:
         path.write_text(text)
-    assert path.read_text() == text, f"The SHA-256 in {name} is out of date. Run: python3 test/docs.py --write"
+    assert path.read_text() == text, "The SHA-256 in install.sh is out of date. Run: python3 test/docs.py --write"
 
 
 def headings(text):
@@ -116,21 +116,26 @@ def check_provider(folder, provider, pages):
 
 
 def check_installer_step(pages):
-    """The command for a value from outside GitHub accepts only the right one."""
+    """The guide's check accepts only the right value. The guides show none, because it must not come from GitHub."""
     good = digest("install.sh")
     wrong = good[:-1] + ("0" if good[-1] != "0" else "1")
+    groups = " ".join(good[i:i + 4] for i in range(0, 64, 4))
+    values = ((good, True), (f"  {good} ", True), (good.upper(), True), (groups, True), (groups.upper(), True),
+              (wrong, False), (good[:-1], False), (good + "0", False), (groups[:-5], False), ("", False), ("*", False))
     for folder in b.PROVIDERS:
-        command, = [body for _, body in blocks(pages[f"{folder}/README.md"]) if "outside GitHub" in body]
-        for value, fine in ((good, True), (f"  {good} ", True), (good.upper(), True), (wrong, False), (good[:-1], False), ("", False)):
-            done = subprocess.run(["zsh", "-f"], input=f"cd {shlex.quote(str(ROOT))}\n{command}".encode() + value.encode() + b"\n",
+        for name in ("README.md", "RECOVERY.md"):
+            assert not re.search(r"[0-9a-fA-F]{64}", pages[f"{folder}/{name}"]), f"{folder}/{name} shows a SHA-256"
+        commands = [body for _, body in blocks(pages[f"{folder}/README.md"]) if "SHA-256 of the installer" in body]
+        # Before the installation in step 2, and for the copy and the paper in step 8.
+        assert len(commands) == 2 and len(set(commands)) == 1, commands
+        for value, fine in values:
+            done = subprocess.run(["zsh", "-f"], input=f"cd {shlex.quote(str(ROOT))}\n{commands[0]}{value}\n".encode(),
                                   capture_output=True)
             assert (done.stdout == b"install.sh: OK\n" and not done.returncode) == fine, (folder, value, done)
 
 
 def main():
-    set_value("install.sh", r"(?m)(^SUM_RRBACKUP=)\S+()$")
-    for folder in b.PROVIDERS:
-        set_value(f"{folder}/README.md", r'(echo ")[0-9a-f]{64}(  install\.sh")')
+    check_program_sum()
     pages = {str(path.relative_to(ROOT)): path.read_text() for path in sorted(ROOT.rglob("*.md"))}
     assert len(pages) == 6, sorted(pages)
     for name, text in pages.items():
