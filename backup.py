@@ -84,6 +84,14 @@ class Stop(Exception):
         self.status = status
 
 
+class Damaged(Stop):
+    """The outer encryption proves that something stored online was changed. name is the file in which that is."""
+
+    def __init__(self, name):
+        super().__init__("Data in the online backup is damaged. See 'Damaged backup' in RECOVERY.md.")
+        self.name = name
+
+
 def require(condition, message):
     if not condition:
         raise Stop(message)
@@ -147,6 +155,21 @@ def understood(name, typed):
     return written(name, body)
 
 
+def ask(prompt):
+    """The answer to any other question. A password typed there by mistake must not get into a path, a name or a login."""
+    text = input(prompt)
+    plain = re.sub(r"[\s-]", "", text)
+    # A name can start like that too, but not with this many letters and digits.
+    named = re.match("(" + "|".join(NAMES) + ")[1il]", plain, re.I) and len(re.sub("[^0-9A-Za-z]", "", text)) > RANDOM - 10
+    # Without its name, it still has many groups of four. Only an Inventory SHA-256 may be written like that too.
+    groups = re.search(r"(?:\b[0-9A-Za-z]{4}[\s-]+){8}", text) and not re.fullmatch("[0-9a-fA-F]+", plain)
+    body = plain.lower().translate(str.maketrans("oil", "011"))
+    bare = len(body) == RANDOM + CHECKS and any(check_characters(name, body[:RANDOM]) == body[RANDOM:] for name in NAMES)
+    require(not named and not groups and not bare, "That looks like a password, but this question is for something else. Nothing was sent.\n"
+                                      "Close this Terminal window, because the password is visible in it.")
+    return text
+
+
 def ask_password(name):
     while True:
         try:
@@ -170,8 +193,8 @@ def show_passwords():
         input("When all of them are on paper, press Return to erase this screen. ")
     finally:
         print("\033[2J\033[?1049l", end="", flush=True)
-        clear_clipboard()
-    print("Passwords erased from the screen, and the clipboard is empty.")
+        empty = clear_clipboard()
+    print("Passwords erased from the screen" + (", and the clipboard is empty." if empty else "."))
 
 
 # Files on this Mac ----------------------------------------------------------
@@ -250,7 +273,7 @@ def digest(raw):
 
 
 def ask_digest(prompt):
-    return re.sub(r"[\s-]", "", input(prompt)).lower()
+    return re.sub(r"[\s-]", "", ask(prompt)).lower()
 
 
 def proven_state():
@@ -287,6 +310,27 @@ def follows(latest, state):
         and all(map(kept, state["snapshots"]))
 
 
+def evidence(repository, *files):
+    """What any other records say about this backup: those on this Mac, those that were set aside, and these files.
+
+    Nothing proves them. That is good enough for a warning, but never to accept or replace anything."""
+    folders = [ROOT, *sorted(ROOT.parent.glob("rrbackup-old-*"))]
+    names = ("state.json", "shown.json", "showing.json", "before.json")
+    found = {}
+    for path in [folder / name for folder in folders for name in names] + list(files):
+        try:
+            state = parsed(path.read_bytes()) if path.is_file() and not path.is_symlink() else None
+        except OSError:
+            continue
+        if valid(state) and state["repository"] == repository:
+            for item in state["snapshots"]:
+                item = dict(dict(status_id=None, unread=None), **item)
+                found[item["id"], item["status_id"]] = item
+    # A record without a note says nothing more than one with it.
+    noted = {sid for sid, note in found if note}
+    return [item for (sid, note), item in found.items() if note or sid not in noted]
+
+
 def show_inventory():
     raw = (ROOT / "state.json").read_bytes()
     # A run can be cut off right before or after this value appears. With two copies, both this value and the one before
@@ -304,9 +348,13 @@ def needed_state():
     return state
 
 
-def save(state):
+def packed(state):
     assert valid(state), "invalid records"
-    write_private(ROOT / "state.json", json.dumps(state, indent=2).encode() + b"\n")
+    return json.dumps(state, indent=2).encode() + b"\n"
+
+
+def save(state):
+    write_private(ROOT / "state.json", packed(state))
 
 
 def describe_volume(path):
@@ -350,7 +398,7 @@ def case_sensitive(path):
 
 
 def ask_volume(prompt):
-    name = input(prompt).strip()
+    name = ask(prompt).strip()
     require(name and name not in (".", "..") and name.isprintable() and not set(name) & set("/\\*?[]"),
             "Type the drive's name exactly as Finder shows it. It can't contain / \\ * ? [ or ].")
     path = find_volume(name)
@@ -367,8 +415,11 @@ def stay_awake():
 
 
 def clear_clipboard():
-    if subprocess.run(["/usr/bin/pbcopy"], input=b"", check=False).returncode:
-        print("WARNING: could not clear the clipboard. If you pasted a password, copy any other text now.", file=sys.stderr)
+    """Returns whether that worked."""
+    if not subprocess.run(["/usr/bin/pbcopy"], input=b"", check=False).returncode:
+        return True
+    print("WARNING: could not clear the clipboard. If you pasted a password, copy any other text now.", file=sys.stderr)
+    return False
 
 
 # The connection -------------------------------------------------------------
@@ -386,10 +437,11 @@ def check_tools():
             f"An access control list on {TOOLS.parent} is unprotected. See 'Remove rrbackup from a Mac' in RECOVERY.md.")
 
 
-def base_environment():
+def base_environment(cache=None):
+    """restic keeps copies of what it needs often. With an empty cache, everything has to come from the online backup."""
     return dict(HOME=str(Path.home()), PATH="/usr/bin:/bin", RCLONE_CONFIG="/dev/null",
                 TMPDIR=tempfile.gettempdir(), RESTIC_PROGRESS_FPS="0.5",
-                RESTIC_CACHE_DIR=str(Path.home() / "Library/Caches/rrbackup"),
+                RESTIC_CACHE_DIR=str(cache or Path.home() / "Library/Caches/rrbackup"),
                 # Dates must mean the same to restic as to rrbackup.
                 **{name: os.environ[name] for name in ("TZ",) if name in os.environ})
 
@@ -424,27 +476,27 @@ def verified_key(scan, pin):
 
 
 def ask_provider():
-    typed = input("Where is the backup stored, Hetzner or HostBrr? ").strip().lower()
+    typed = ask("Where is the backup stored, Hetzner or HostBrr? ").strip().lower()
     require(typed in PROVIDERS, "Type Hetzner or HostBrr. Nothing was changed.")
     return typed
 
 
 def ask_login(provider):
-    login = input(f"{provider.example}: ").strip()
+    login = ask(f"{provider.example}: ").strip()
     require(re.fullmatch(provider.login, login), f"Expected the {provider.example}.")
     return login
 
 
 def ask_main_login():
-    login = input("Storage Box main username, like u123456: ").strip()
+    login = ask("Storage Box main username, like u123456: ").strip()
     require(re.fullmatch("u[0-9]+", login), "Expected the main username, like u123456.")
     return login
 
 
-def connect(provider, login, first="Access", login_only=False, writing=False):
+def connect(provider, login, first="Access", login_only=False, writing=False, cache=None):
     """Verify the server, then ask for the passwords, then log in."""
     check_tools()
-    env = base_environment()
+    env = base_environment(cache)
     check_versions(env)
     scan = subprocess.run(["/usr/bin/ssh-keyscan", "-T", "15", "-p", str(provider.port), "-t", "ed25519",
                            provider.host(login)], env=env, capture_output=True).stdout.decode()
@@ -505,7 +557,8 @@ class Box:
         self.env = env
         self.password = password.encode() + b"\n"
         self.top = []
-        self.lost = set()
+        self.lost, self.unreadable = set(), set()
+        self.repository = None
 
     def listing(self, place, *options):
         return json.loads(run([tool("rclone"), "lsjson", place, "--retries", "1", "--low-level-retries",
@@ -518,16 +571,16 @@ class Box:
                 "-o", "rclone.program=" + tool("rclone"), *limit,
                 "-o", "rclone.args=serve restic --stdio --b2-hard-delete --append-only", *args]
 
-    def restic(self, *args):
-        return run(self.command(*args), self.env, self.password)
-
-    def visible(self, *args, stop_if_damaged=True):
-        """Run restic with its progress shown.
+    def watched(self, args, say, stop_if_damaged=True, stdout=None):
+        """Run restic. Everything that it reports goes to say. Returns its status and its output, if stdout is a pipe.
 
         restic tries a damaged file again for up to 15 minutes, with messages that are hard to follow.
-        The outer encryption proves damage at once, so three failures of the same file are enough."""
-        process = subprocess.Popen(self.command(*args), env=self.env, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
-        failures = {}
+        The outer encryption proves damage at once, so three failures of the same file are enough.
+        Without its settings, keys or index, nothing at all can be read, so then it always stops there."""
+        process = subprocess.Popen(self.command(*args), env=self.env, stdin=subprocess.PIPE, stdout=stdout, stderr=subprocess.PIPE)
+        failures, output = {}, []
+        reader = threading.Thread(target=lambda: output.append(process.stdout.read() if stdout else b""))
+        reader.start()
         try:
             process.stdin.write(self.password)
             process.stdin.close()
@@ -536,22 +589,44 @@ class Box:
                 damaged = re.search(r"ERROR : (\S+): .*(?:" + DAMAGE + ")", text)
                 if damaged:
                     name = damaged[1]
+                    final = stop_if_damaged or not name.startswith(("data/", "snapshots/"))
                     failures[name] = failures.get(name, 0) + 1
                     if failures[name] == 1:
                         print(f"\nDAMAGED: {name[:20]}. Trying it again"
-                              + ("." if stop_if_damaged else " for up to 15 minutes, then continuing."), flush=True)
-                    if failures[name] == 3 and stop_if_damaged:
+                              + ("." if final else " for up to 15 minutes, then continuing."), flush=True)
+                    if failures[name] == 3 and final:
                         process.kill()
-                        break
+                        process.wait()
+                        raise Damaged(name)
                 elif not (failures and text.startswith("Load(")):
-                    print(shown(text.rstrip("\r\n")), file=sys.stderr, flush=True)
+                    say(text)
             status = process.wait()
         except KeyboardInterrupt:
             process.wait()
             raise
-        require(not failures or not stop_if_damaged,
-                "Data in the online backup is damaged. See 'Damaged backup' in RECOVERY.md.")
-        return status
+        finally:
+            reader.join()
+        if failures and stop_if_damaged:
+            raise Damaged(next(iter(failures)))
+        return status, output[0]
+
+    def restic(self, *args):
+        """Run restic and return its output."""
+        errors, waiting = [], []
+
+        def say(text):
+            errors.append(text)
+            if "retrying after" in text and not waiting:
+                waiting.append(text)
+                print("The server doesn't answer as it should. Trying again for up to 15 minutes.", flush=True)
+        status, output = self.watched(args, say, stdout=subprocess.PIPE)
+        if status:
+            raise subprocess.CalledProcessError(status, self.command(*args), output, "".join(errors).encode())
+        return output
+
+    def visible(self, *args, stop_if_damaged=True):
+        """Run restic with its progress shown."""
+        return self.watched(args, lambda text: print(shown(text.rstrip("\r\n")), file=sys.stderr, flush=True), stop_if_damaged)[0]
 
     def is_empty(self):
         """Whether there is no backup yet. The folder for it must hold nothing else."""
@@ -591,18 +666,32 @@ class Box:
             value = json.loads(self.restic("cat", "config", "--no-lock"))["id"]
         except subprocess.CalledProcessError as error:
             if error.returncode == 12:
-                raise Stop("The Restic password does not open this backup.")
+                raise Stop("The Restic password does not open this backup, or the stored key that it opens is gone.")
             if error.returncode == 10:
                 raise Stop("Found no backup that these Crypt and Salt passwords open. Check both, and\n"
                            "the username. Do not run start again for an existing backup.")
             raise Stop("Could not open the backup. Nothing already stored was lost. You can run the command again.\n" + last_line(error))
         require(isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value), "Unexpected answer.")
+        self.repository = value
         return value
 
     def snapshots(self):
         """The backups by ID. "unread" says how many items each one lacks, or None if nobody confirmed it.
         "status_id" is the note that says so. Notes whose backup is gone are in self.lost."""
-        rows = json.loads(self.restic("snapshots", "--json", "--no-lock"))
+        rows, chosen = None, []
+        self.unreadable = set()
+        while rows is None:
+            try:
+                rows = json.loads(self.restic("snapshots", "--json", "--no-lock", *chosen)) if chosen or not self.unreadable else []
+            except Damaged as problem:
+                # One such entry must not keep anyone from the other backups. So leave it out, and say so.
+                kind, _, sid = problem.name.partition("/")
+                if kind != "snapshots" or sid in self.unreadable:
+                    raise
+                self.unreadable.add(sid)
+                print(f"WARNING: an entry about a backup is damaged online and can't be read: {sid[:8]}. So that backup, or the\n"
+                      "note whether it is complete, counts as missing now. See 'Damaged backup' in RECOVERY.md.", flush=True)
+                chosen = sorted(set(self.restic("list", "snapshots", "--no-lock").decode().split()) - self.unreadable)
         require(len({row["id"] for row in rows}) == len(rows) and all(valid_id(row["id"]) for row in rows),
                 "Unexpected list of backups.")
         result, notes = {}, {}
@@ -620,8 +709,10 @@ class Box:
         return result
 
     def stored(self):
-        """A value that changes if a file with backup data is added or removed. Their names depend on their contents."""
-        return digest(" ".join(sorted(self.restic("list", "packs", "--no-lock").decode().split())).encode())
+        """A value that changes if a file with backup data is added or removed. Their names depend on their contents.
+
+        When restic lists files, it deletes its own copies of any that are gone online. Those are what --salvage needs."""
+        return digest(" ".join(sorted(self.restic("list", "packs", "--no-lock", "--no-cache").decode().split())).encode())
 
     def confirm(self, snapshot, unread):
         """Store with the backup, encrypted like it, whether it is complete. Every Mac can then see it.
@@ -789,14 +880,15 @@ def compare(state, rows, unproven=(), place="the online backup"):
 
     Records that the person's value doesn't prove are good enough for a warning, but not to accept a backup."""
     known = {item["id"] for item in state["snapshots"]}
-    recorded = state["snapshots"] + [item for item in unproven if item["id"] not in known]
-    missing = [item for item in recorded if item["id"] not in rows]
+    recorded = {item["id"]: item for item in [*unproven, *state["snapshots"]]}
+    missing = sorted((item for sid, item in recorded.items() if sid not in rows), key=lambda item: item["time"])
     if missing:
-        print(f"\nWARNING: these backups were made by this Mac but are missing from {place}:")
+        print(f"\nWARNING: these backups are on record but are missing from {place}:")
         for item in missing:
             print(f"  {item['time']}  ID {item['id'][:8]}")
         print("See 'Backups are missing' in RECOVERY.md. You can still restore from the others.\n")
-    extra = sorted((row for row in rows.values() if row["id"] not in known), key=moment)
+    # Without records, every backup would be unknown.
+    extra = sorted((row for row in rows.values() if known and row["id"] not in known), key=moment)
     if extra:
         print(f"\n{place[0].upper() + place[1:]} holds some that this Mac has no record of:")
         for row in extra:
@@ -810,7 +902,7 @@ def accept(state, extra):
     require(all(of_drive(row, state["source"]) for row in extra),
             "Some of these are not backups of your drive. Nothing was changed.\n"
             "See 'Unknown backups' in RECOVERY.md.")
-    require(input("Type MINE if you made them, or press Return to stop: ") == "MINE",
+    require(ask("Type MINE if you made them, or press Return to stop: ") == "MINE",
             "Stopped. Nothing was changed. See 'Unknown backups' in RECOVERY.md.")
     state["snapshots"] += [entry(row) for row in extra]
 
@@ -842,6 +934,7 @@ def note_problems(lost, state, rows):
 
 def same_status(box, state, rows):
     """Stop if a note about a backup's completeness is not the one in the records, or outlived its backup."""
+    require(not box.unreadable, "Something in the online backup is damaged. See 'Damaged backup' in RECOVERY.md.")
     for problem in note_problems(box.lost, state, rows):
         raise Stop(problem + "\nSee 'Backups are missing' in RECOVERY.md.")
 
@@ -857,14 +950,18 @@ NO_RECORDS = ("This Mac has no records of this backup, so it can't tell whether 
               "Compare number, date and ID with your written record. If yours is newer, some are missing.")
 
 
-def doubt(box, state, rows, **place):
+def doubt(box, state, rows, *files, **place):
     """Compare the backups online with this Mac's records before a restore. Restoring always stays possible, but
-    unless both are exactly the same, the person has to choose a backup. Returns the reason, or None."""
-    missing, extra = compare(state, rows, **place) if state else ([], [])
+    unless both are exactly the same, the person has to choose a backup. Returns the reason, or None.
+
+    If any other records, or these files, know a backup that is gone, the person must know that too."""
+    others = evidence(state["repository"] if state else box.repository, *files)
+    missing, extra = compare(state or dict(snapshots=[]), rows, others, **place)
     problems = note_problems(set(box.lost) - {item["id"] for item in missing}, state, rows)
-    for problem in problems:
+    problems += [problem for problem in note_problems((), dict(format=2, snapshots=others), rows) if problem not in problems]
+    for problem in dict.fromkeys(problems):
         print(f"\nWARNING: {problem}\nSee 'Backups are missing' in RECOVERY.md.")
-    if missing or problems:
+    if missing or problems or box.unreadable:
         return MISSING
     if not state:
         return NO_RECORDS
@@ -883,8 +980,8 @@ def same_history(box, state, rows):
     same_status(box, state, rows)
 
 
-def open_box(state, writing=False):
-    box = connect(provider_of(state), state["login"], writing=writing)
+def open_box(state, writing=False, cache=None):
+    box = connect(provider_of(state), state["login"], writing=writing, cache=cache)
     require(box.identity() == state["repository"], "This is a different backup than the one set up here.")
     return box, box.snapshots()
 
@@ -907,7 +1004,7 @@ def start():
         state = dict(format=2, provider=name, login=login, source=str(source), uuid=uuid, repository=None, snapshots=[])
     provider = provider_of(state)
     print(f"This sets up a new backup of {shown(state['source'])} at {provider.name} in {state['login']}.")
-    require(input("Type NEW to continue: ") == "NEW", "Stopped. Nothing was changed.")
+    require(ask("Type NEW to continue: ") == "NEW", "Stopped. Nothing was changed.")
     box = connect(provider, state["login"], writing=True)
     if not fresh and not state["repository"]:
         box.set_aside_unfinished()
@@ -923,7 +1020,9 @@ def start():
     identity = box.identity()
     require(state["repository"] in (None, identity), "This is a different backup than the one setup created.")
     state["repository"] = identity
-    require(not numbered(box.snapshots()), "This already holds backups of a drive. Use: rrbackup reconnect")
+    rows = box.snapshots()
+    require(not numbered(rows), "This already holds backups of a drive. Use: rrbackup reconnect")
+    same_status(box, None, rows)
     save(state)
     test(box)
     state["snapshots"] = [entry(row) for row in box.snapshots().values()]
@@ -942,11 +1041,14 @@ def test(box):
         sample.write_bytes(secrets.token_bytes(100_000))
         summary, unread = box.backup(source, "test")
         require(not unread, "Could not read the test file.")
+        # From now on nothing may come from this Mac's own copies.
+        normal, box.env["RESTIC_CACHE_DIR"] = box.env["RESTIC_CACHE_DIR"], str(source.parent / "cache")
         rows = box.snapshots()
         require(summary["snapshot_id"] in rows, "The test backup is not listed.")
         require(box.visible("check", "--no-lock", "--read-data") == 0, "The test backup failed its check.")
         target = box.restore(rows[summary["snapshot_id"]], source.parent)
         require((target / sample.name).read_bytes() == sample.read_bytes(), "The restored test file differs.")
+        box.env["RESTIC_CACHE_DIR"] = normal
     place = f"storage:{box.provider.folder}backup"
     stored = box.listing(place, "-R", "--files-only")
     names = {part for item in stored for part in item["Path"].split("/")}
@@ -964,7 +1066,7 @@ def backup():
     uuid = inspect_volume(source)
     if uuid != state["uuid"]:
         print(f"This is not the drive you backed up before, although it is also named {shown(source.name)}.")
-        require(input("Type REPLACED if this drive replaces it, or press Return to stop: ") == "REPLACED",
+        require(ask("Type REPLACED if this drive replaces it, or press Return to stop: ") == "REPLACED",
                 "Stopped. Nothing was changed.")
     stay_awake()
     box, rows = open_box(state, writing=True)
@@ -1042,7 +1144,7 @@ def later_date(before):
         return None
     print(f"\nWARNING: this Mac's clock says {now.astimezone():%Y-%m-%d %H:%M}, but the newest backup is from "
           f"{newest.astimezone():%Y-%m-%d %H:%M}.\nSee 'Wrong date' in RECOVERY.md.")
-    require(input("Type RIGHT if this Mac's date and time are right, or press Return to stop: ") == "RIGHT",
+    require(ask("Type RIGHT if this Mac's date and time are right, or press Return to stop: ") == "RIGHT",
             "Stopped. Nothing was changed.")
     date = newest + datetime.timedelta(minutes=1)
     # restic takes a local time. In the hour that repeats when clocks are set back, that could mean the earlier one.
@@ -1084,16 +1186,14 @@ def show(rows):
 
 
 def list_backups():
-    state = needed_state()
-    box, rows = open_box(state)
-    doubt(box, state, rows)
+    _, rows, reason = open_any(load())
     show(rows)
-    print("Compare the last line with your written record. Its number is lower if any backup is missing.")
+    print("\n" + (reason or "Compare the last line with your written record. Its number is lower if any backup is missing."))
 
 
 def find():
     state = load()
-    pattern = input("File or folder name. * stands for any text, as in *.jpg: ").strip()
+    pattern = ask("File or folder name. * stands for any text, as in *.jpg: ").strip()
     require(pattern and pattern == shown(pattern), "Type a name to look for.")
     # Only * is special. A space also finds the narrow space in the names of Mac screenshots,
     # and accented letters can be stored in two ways.
@@ -1103,7 +1203,9 @@ def find():
     backups = numbered(rows)
     numbers = {row["id"]: number for number, row in backups.items()}
     places = {}
-    for group in json.loads(box.restic("find", "--json", "--no-lock", "--ignore-case", "--", *patterns)) or []:
+    # If an entry can't be read, restic would stop at it. So name the others.
+    chosen = [part for sid in rows for part in ("--snapshot", sid)] if box.unreadable else []
+    for group in json.loads(box.restic("find", "--json", "--no-lock", "--ignore-case", *chosen, "--", *patterns)) or []:
         number = numbers.get(group["snapshot"])
         for match in group["matches"] if number else []:
             places.setdefault(relative(match["path"], backups[number]), []).append(number)
@@ -1121,46 +1223,67 @@ def relative(path, row):
     return path[len(root):] if path.startswith(root + "/") else path
 
 
-def open_any(state):
+def open_any(state, cache=None):
     """Open the backup with or without this Mac's own records. The last value is a reason to doubt the list, or None."""
     if state and state["snapshots"]:
-        box, rows = open_box(state)
+        box, rows = open_box(state, cache=cache)
         return box, rows, doubt(box, state, rows)
     print("This Mac has no records of a backup. That's fine: the passwords are enough.")
     provider = PROVIDERS[ask_provider()]
-    box = connect(provider, ask_login(provider))
+    box = connect(provider, ask_login(provider), cache=cache)
     box.identity()
     rows = box.snapshots()
     return box, rows, doubt(box, None, rows)
 
 
-def restore():
+def empty_cache():
+    """A new folder for the copies that restic keeps. So a restore succeeds only with what is really stored online."""
+    return tempfile.TemporaryDirectory(prefix="rrbackup-")
+
+
+def restore(salvage=False):
+    """salvage also uses what earlier commands kept on this Mac. That can help if something is missing online."""
     state = load()
-    box, rows, reason = open_any(state)
-    choose_and_restore(box, rows, state, reason)
+    with empty_cache() as cache:
+        box, rows, reason = open_any(state, None if salvage else cache)
+        choose_and_restore(box, rows, state, reason, salvage)
 
 
-def choose_and_restore(box, rows, state, reason):
+def remember(folder, volume, row):
+    """Record that a whole backup was restored into this folder. Its name alone would prove nothing."""
+    kept = [item for item in restored_folders() if (item["volume"], item["inode"]) != (volume, folder.stat().st_ino)]
+    kept.append(dict(volume=volume, inode=folder.stat().st_ino, name=folder.name, backup=row["id"]))
+    write_private(ROOT / "restored.json", json.dumps(kept, indent=2).encode() + b"\n")
+
+
+def restored_folders():
+    path = ROOT / "restored.json"
+    found = parsed(path.read_bytes()) if os.path.lexists(path) else []
+    return found if isinstance(found, list) and all(isinstance(item, dict) and set(item) == {"volume", "inode", "name", "backup"}
+                                                    for item in found) else []
+
+
+def choose_and_restore(box, rows, state, reason, salvage=False):
     """The newest backup is offered only if it is complete and there is no reason to doubt the list."""
     backups = show(rows)
     newest = max(backups)
     if reason:
         print("\n" + reason)
     if backups[newest]["unread"] == 0 and not reason:
-        answer = input(f"Backup number, or press Return for {newest}, the newest: ").strip() or str(newest)
+        answer = ask(f"Backup number, or press Return for {newest}, the newest: ").strip() or str(newest)
     else:
         complete = [number for number, row in backups.items() if row["unread"] == 0]
         if backups[newest]["unread"] != 0:
             print("\nWARNING: the newest backup is not known to be complete, so files may be missing from it.")
         print(f"The newest complete one is {max(complete)}." if complete else "None of these is known to be complete.")
-        answer = input("Type the backup number you want: ").strip()
+        answer = ask("Type the backup number you want: ").strip()
     require(answer.isdecimal() and int(answer) in backups, "There is no backup with that number.")
     row = backups[int(answer)]
     print(f"You chose: {record(int(answer), row)}")
     require(len(row["paths"]) == 1 and row["paths"][0].startswith("/"), "rrbackup did not make that backup.")
-    inside = input("Path to restore, like /Trips/Day One.jpg, or press Return for everything: ")
+    inside = ask("Path to restore, like /Trips/Day One.jpg, or press Return for everything: ")
     inside = box.located(row, inside) if inside.strip() else ""
-    place = input("Drive to restore to, or THIS MAC for its own disk: ").strip()
+    place = ask("Drive to restore to, or THIS MAC for its own disk: ").strip()
     uuid = None
     if place == "THIS MAC":
         require(filevault_on(), "FileVault is off, so files would be stored unencrypted. Turn it on first.")
@@ -1185,8 +1308,13 @@ def choose_and_restore(box, rows, state, reason):
     target = box.restore(row, parent, inside)
     require(not uuid or inspect_volume(parent) == uuid, CHANGED_TARGET)
     target = renamed(target, "Part" if inside else "Restored")
-    if row["unread"] == 0 and reason != MISSING:
-        print("\nRESTORE COMPLETE. Every restored file was compared with the backup.")
+    if uuid and not inside:
+        remember(target, uuid, row)
+    if salvage:
+        print("\nRESTORED WITH COPIES KEPT ON THIS MAC. Every restored file was compared with the backup. But parts of it may\n"
+              "have come from this Mac, so this doesn't show that everything needed is still online.")
+    elif row["unread"] == 0 and reason != MISSING:
+        print("\nRESTORE COMPLETE. Every restored file came from the online backup and was compared with it.")
     else:
         print("\nRESTORED, BUT FILES MAY BE MISSING. Every restored file was compared with the backup.")
     if row["unread"] != 0:
@@ -1223,24 +1351,26 @@ def earlier_parts(path, same):
 
 
 def check(resume=False, data_only=False):
-    """Read everything stored online. Only a check that did so in one run is called a full check.
+    """Read all data that the backups online consist of. Only a check that did so in one run is called a full check.
+    What an interrupted upload left behind isn't read, because no backup uses it.
 
     It first proves with the person's saved value that no backup is missing. data_only skips that proof."""
-    state = needed_state()
-    raw = (ROOT / "state.json").read_bytes()
-    if not data_only:
-        require(ask_digest("The last Inventory SHA-256 you saved: ") == digest(raw), NOT_CURRENT)
-        state = parsed(raw)
-    stay_awake()
-    box, rows = open_box(state)
     if data_only:
         print("This looks only at the stored data. It doesn't prove that no backup is missing.")
-        doubt(box, state, rows)
+        stay_awake()
+        box, rows, _ = open_any(load())
     else:
+        needed_state()
+        raw = (ROOT / "state.json").read_bytes()
+        require(ask_digest("The last Inventory SHA-256 you saved: ") == digest(raw), NOT_CURRENT)
+        state = parsed(raw)
+        stay_awake()
+        box, rows = open_box(state)
         same_history(box, state, rows)
     path = ROOT / ("data.json" if data_only else "check.json")
-    same = dict(repository=state["repository"], ids=sorted(rows), stored=box.stored(), parts=PARTS)
+    same = dict(repository=box.repository, ids=sorted(rows), stored=box.stored(), parts=PARTS)
     days = earlier_parts(path, same) if resume else {}
+    earlier = len(days)
     require(days or not resume, "There is no recent interrupted check of these backups. Use: rrbackup check")
     if not resume and os.path.lexists(path):
         path.unlink()
@@ -1266,9 +1396,15 @@ def check(resume=False, data_only=False):
         path.unlink()
         raise Stop("The stored data changed during the check, so not all of it was read. Make sure that no other Mac\n"
                    "is making a backup. Then run: rrbackup check" + " --data-only" * data_only)
+    runs = (f"Only {PARTS - earlier} of {PARTS} parts were read just now. The others were read earlier, the first on {min(days.values())},\n"
+            "and may have changed since. To read everything in one run, use: rrbackup check")
     if data_only:
         path.unlink()
-        print("\nDATA CHECKED. Everything stored was intact when it was read. This doesn't prove that no backup is missing.")
+        if resume:
+            print(f"\nDATA CHECKED IN SEVERAL RUNS. {runs} --data-only")
+        else:
+            print("\nDATA CHECKED. All data of the backups that are online was downloaded in this run and was intact when\n"
+                  "it was read. This doesn't prove that no backup is missing.")
         return
     write_private(ROOT / "checked.txt", min(days.values()).encode())
     path.unlink()
@@ -1277,18 +1413,20 @@ def check(resume=False, data_only=False):
         print(f"\nNOTE: the newest backup is marked {completeness(backups[max(backups)])}. A check can't find files that\n"
               "were never saved. See 'Incomplete backups' in RECOVERY.md.")
     if resume:
-        print("\nCHECK FINISHED IN SEVERAL RUNS. Each part was intact on the day shown above or read just now.\n"
-              "Parts read earlier were not read again. To read everything in one run, use: rrbackup check")
+        print(f"\nCHECK FINISHED IN SEVERAL RUNS. {runs}")
     else:
-        print("\nFULL CHECK COMPLETE. Everything stored online was downloaded in this run and was intact when it\n"
-              "was read, and no backup in this Mac's records is missing.")
+        print("\nFULL CHECK COMPLETE. All data of the backups was downloaded in this run and was intact when it was\n"
+              "read, and no backup in this Mac's records is missing.")
 
 
 def reconnect():
     state = load()
-    # A run can be cut off right before it shows the value of its records. Those can't be trusted, so compare again.
-    unseen = state and state["snapshots"] and not any(os.path.lexists(ROOT / name) for name in ("shown.json", "before.json"))
-    require(not state or unseen, "This Mac already has a backup set up. Use: rrbackup backup")
+    # A run can be cut off after it stored the records but before it showed their value. This file names such records.
+    # They may be made again, but nothing they already know may get lost. Any other records stay as they are.
+    mark = ROOT / "unshown.txt"
+    unshown = mark.read_text().split() if os.path.lexists(mark) else []
+    mine = digest((ROOT / "state.json").read_bytes()) if state else None
+    require(not state or mine in unshown, "This Mac already has a backup set up. Use: rrbackup backup")
     name = ask_provider()
     login = ask_login(PROVIDERS[name])
     source, uuid = ask_volume("Name of the drive to back up from now on: ")
@@ -1296,27 +1434,39 @@ def reconnect():
     repository, rows = box.identity(), box.snapshots()
     show(rows)
     same_status(box, dict(format=2, snapshots=[]), rows)
+    if state:
+        require(state["repository"] == repository, "This Mac's records are of another backup. See 'Damaged records on this Mac' in RECOVERY.md.")
+        require(not compare(state, rows)[0], "Stopped because backups are missing. See 'Backups are missing' in RECOVERY.md.")
+        same_status(box, state, rows)
     other = [row["paths"][0] for row in numbered(rows).values() if not of_drive(row, source)]
     require(not other, f"These backups were made from {shown(other[-1]) if other else ''}. Give this drive that name\n"
                        "in Finder, connect it again and run reconnect again.")
-    print("Compare the last line with your written record. Its number is lower if any backup is missing.")
-    require(input("Type MATCHES if it is the same, or press Return to stop: ") == "MATCHES",
+    print("\n" + doubt(box, None, rows))
+    require(ask("Type MATCHES if the last line is the same as in your record, or press Return to stop: ") == "MATCHES",
             "Stopped. Nothing was changed. See 'Backups are missing' in RECOVERY.md.")
-    save(dict(format=2, provider=name, login=login, source=str(source), uuid=uuid, repository=repository,
-              snapshots=[entry(row) for row in sorted(rows.values(), key=moment)]))
+    new = dict(format=2, provider=name, login=login, source=str(source), uuid=uuid, repository=repository,
+               snapshots=[entry(row) for row in sorted(rows.values(), key=moment)])
+    write_private(mark, "\n".join(filter(None, [mine, digest(packed(new))])).encode())
+    save(new)
     print("\nRECONNECTED. Next: save the value below, then run rrbackup records")
     show_inventory()
+    mark.unlink()
 
 
 def rescue():
+    with empty_cache() as cache:
+        rescue_with(cache)
+
+
+def rescue_with(cache):
     print("This is only for a backup at Hetzner. HostBrr keeps no snapshots.\n"
           "It restores from one of Hetzner's own read-only snapshots, in case the backup itself was deleted\n"
           "or damaged. It uses the Main password and changes nothing at Hetzner.")
     state, login = load(), ask_main_login()
-    folder = input(f"Directory of the sub-account, or press Return for {FOLDER}: ").strip() or FOLDER
+    folder = ask(f"Directory of the sub-account, or press Return for {FOLDER}: ").strip() or FOLDER
     require(re.fullmatch(r"[A-Za-z0-9._/-]+", folder) and ".." not in folder.split("/"),
             "That is not a possible directory name.")
-    box = connect(PROVIDERS["hetzner"], login, first="Main")
+    box = connect(PROVIDERS["hetzner"], login, first="Main", cache=cache)
     try:
         names = sorted(i["Name"] for i in box.listing("storage:" + BOX_SNAPSHOTS, "--dirs-only"))
     except subprocess.CalledProcessError:
@@ -1325,14 +1475,14 @@ def rescue():
                    "and turn on 'Display snapshot directory'.")
     for number, name in enumerate(names, 1):
         print(f"{number:3}  {shown(name)}")
-    answer = input("Number of a Hetzner snapshot from before the problem: ").strip()
+    answer = ask("Number of a Hetzner snapshot from before the problem: ").strip()
     require(answer.isdecimal() and 0 < int(answer) <= len(names), "There is no snapshot with that number.")
     place = f"{BOX_SNAPSHOTS}/{names[int(answer) - 1]}/{folder.strip('/')}/backup"
     box.env["RCLONE_CONFIG_SECRET_REMOTE"] = "storage:" + place
     same = box.identity() == (state or {}).get("repository")
     if state and not same:
         print("This is not the backup that this Mac uses now, but an older or different one.")
-        require(input("Type OTHER if you want that one, or press Return to stop: ") == "OTHER",
+        require(ask("Type OTHER if you want that one, or press Return to stop: ") == "OTHER",
                 "Stopped. Nothing was changed.")
     rows = box.snapshots()
     reason = doubt(box, state if same else None, rows, place="this Hetzner snapshot")
@@ -1342,8 +1492,8 @@ def rescue():
 
 
 def recover():
-    """Restore with a saved copy of the records, which proves that no backup was removed or added."""
-    path = Path(input("Path of your saved inventory file: ").strip())
+    """Restore with a saved copy of the records, which proves that no backup in it was removed and none was added."""
+    path = Path(ask("Path of your saved inventory file: ").strip())
     require(path.is_absolute() and path.is_file() and not path.is_symlink(),
             "There is no such file. In Finder select the file, press Option-Command-C and paste the path here.")
     raw = path.read_bytes()
@@ -1351,15 +1501,23 @@ def recover():
             "That is not the SHA-256 of this file. See 'Inventory does not match' in RECOVERY.md.")
     state = parsed(raw)
     require(valid(state) and state["snapshots"], "That file is not a complete inventory. Use another copy.")
-    box, rows = open_box(state)
-    require(not any(compare(state, rows)),
-            "This inventory does not match the online backup. See 'Verified recovery' in RECOVERY.md.")
-    same_status(box, state, rows)
-    print("Every backup in the inventory is there, and no others.")
-    choose_and_restore(box, rows, state, doubt(box, state, rows))
-    if not os.path.lexists(ROOT / "state.json"):
+    with empty_cache() as cache:
+        box, rows = open_box(state, cache=cache)
+        require(not any(compare(state, rows)),
+                "This inventory does not match the online backup. See 'Verified recovery' in RECOVERY.md.")
+        same_status(box, state, rows)
+        newest = max(state["snapshots"], key=lambda item: item["time"])
+        print(f"Every backup in the inventory is there, and no others. The newest in it is from {newest['time']}.")
+        # An older inventory fits an older state of the online backup. So look at everything else that is at hand.
+        reason = doubt(box, state, rows, *sorted(path.parent.glob("Inventory-*.json")))
+        choose_and_restore(box, rows, state, reason)
+        if os.path.lexists(ROOT / "state.json"):
+            return
         print("\nThis Mac has no records yet. Open the restored files first and see that they are right.")
-        if input("Type ADOPT to continue this backup on this Mac, or press Return to finish: ") == "ADOPT":
+        if reason == MISSING:
+            print("Other records know backups that are gone or were changed, as the warning above says. If any of those is in\n"
+                  "your written record, press Return and see 'Backups are missing' in RECOVERY.md.")
+        if ask("Type ADOPT to continue this backup on this Mac, or press Return to finish: ") == "ADOPT":
             fresh = box.snapshots()
             require(set(fresh) == set(rows), CHANGED)
             same_status(box, state, fresh)
@@ -1402,7 +1560,7 @@ def keys():
         print("\nThese files let someone log in with an SSH key:")
         for path in found:
             print(" ", shown(path))
-        require(input("rrbackup never uses SSH keys. Type DISABLE to switch all of these off, or press Return to stop: ")
+        require(ask("rrbackup never uses SSH keys. Type DISABLE to switch all of these off, or press Return to stop: ")
                 == "DISABLE", "Stopped. Nothing was changed.")
         require(search() == found, "These files changed meanwhile, so someone may be connected right now.\n"
                                    "Nothing was changed. See 'SSH keys' in RECOVERY.md.")
@@ -1422,7 +1580,7 @@ def attributes(path):
     """Extended attributes, which hold Finder tags. Python can read them only on Linux, so ask macOS itself."""
     if sys.platform != "darwin":
         return {name: os.getxattr(path, name, follow_symlinks=False)
-                for name in os.listxattr(path, follow_symlinks=False)}
+                for name in os.listxattr(path, follow_symlinks=False) if name not in VOLATILE}
     system = ctypes.CDLL(None, use_errno=True)
     system.listxattr.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
     system.getxattr.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_size_t,
@@ -1430,11 +1588,11 @@ def attributes(path):
     system.listxattr.restype = system.getxattr.restype = ctypes.c_ssize_t
     file, own = os.fsencode(path), 1  # 1 is XATTR_NOFOLLOW: read a link itself, not what it points to.
 
-    def read(ask):
+    def read(get):
         """Ask for the length first, then for the data."""
-        length = ask(None, 0)
+        length = get(None, 0)
         data = ctypes.create_string_buffer(max(length, 1))
-        length = ask(data, length) if length > 0 else length
+        length = get(data, length) if length > 0 else length
         if length < 0:
             raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()), str(path))
         return data.raw[:length]
@@ -1482,8 +1640,8 @@ def companion(path):
 def differences(one, two, done, top=True, inside=""):
     """Yield everything that differs. This only reads, and it never follows a link.
 
-    What is the same goes into done["value"], one SHA-256 for all names and contents. It shows later whether a copy
-    is still what it was."""
+    What is the same goes into done["value"], one SHA-256 for all names, contents, tags and other attributes. It shows
+    later whether a copy is still what it was. done["old"] is the value that earlier versions made, without attributes."""
     try:
         left, right = [{name for name in os.listdir(folder) if not mac_only(folder / name, top)} for folder in (one, two)]
     except OSError as error:
@@ -1525,16 +1683,19 @@ def differences(one, two, done, top=True, inside=""):
                     continue
                 if abs(old.st_mtime - new.st_mtime) > 2:
                     yield "same contents, different modification date", first
-            if attributes(first) != attributes(second):
+            tags = attributes(first)
+            if tags != attributes(second):
                 yield "same contents, different tags or attributes", first
-            done["value"].update(json.dumps([stat.S_IFMT(old.st_mode), place, contents]).encode())
+            item = [stat.S_IFMT(old.st_mode), place, contents]
+            done["old"].update(json.dumps(item).encode())
+            done["value"].update(json.dumps([*item, sorted((name, digest(tag)) for name, tag in tags.items())]).encode())
         except OSError as error:
             yield f"can't be read ({error.strerror})", error.filename or first
 
 
 def ask_folder(prompt):
     """A drive's name, a folder on it like Second Copy/Restored-ab12cd34, or a full path."""
-    text = input(prompt).strip().rstrip("/")
+    text = ask(prompt).strip().rstrip("/")
     if text.startswith(str(VOLUMES) + "/"):
         text = text[len(str(VOLUMES)) + 1:]
     path = Path(text)
@@ -1582,16 +1743,22 @@ def offline_copy(one, two):
 def compare_folders(offline=False):
     print("This compares two drives or folders and changes no file."
           + " If both are the same, the folder with the copy\ngets a name that says so." * offline)
+    state = needed_state() if offline else None
     one = ask_folder("Drive or folder with the originals: ").resolve()
     two = ask_folder("Drive or folder with the copy: ").resolve()
     require(not any(one.samefile(path) for path in (two, *two.parents))
             and not any(two.samefile(path) for path in one.parents), "Choose two separate folders.")
     volumes = offline_copy(one, two) if offline else None
+    if offline:
+        require(volumes[0] == state["uuid"], f"{shown(one.name)} is not the drive in this Mac's records. " + NOT_OFFLINE)
+        whole = [item for item in restored_folders() if (item["volume"], item["inode"]) == (volumes[1], two.stat().st_ino)]
+        require(whole and two.parent == volume_of(two), f"This Mac has no record that {shown(two.name)} is a finished restore of a whole backup.\n"
+                + NOT_OFFLINE)
     drive = volume_of(one)
     # Other formats can't store tags, so macOS keeps them in companion files whose names start with ._
     foreign = describe_volume(drive).get("FilesystemType") not in ("apfs", "hfs")
     stay_awake()
-    done, found = dict(files=0, bytes=0, next=0, companions=0, foreign=foreign, value=hashlib.sha256()), []
+    done, found = dict(files=0, bytes=0, next=0, companions=0, foreign=foreign, value=hashlib.sha256(), old=hashlib.sha256()), []
     for path in (one, two):
         for kind, meaning in (("Part", "holds only one part of a backup"), ("Unfinished", "is from a restore that did not finish")):
             if path.name.startswith(kind + "-"):
@@ -1621,12 +1788,15 @@ def compare_folders(offline=False):
           "Permissions and creation dates were not compared.")
     if offline:
         # From now on its name says that this folder was once the same as the whole drive.
-        if re.match("(Restored|Part|Unfinished)-", two.name):
-            two = renamed(two, "Verified")
+        if not two.name.startswith("Verified-"):
+            place = free_name(two.parent, "Verified" + whole[-1]["name"][whole[-1]["name"].index("-"):])
+            os.rename(two, place)
+            two = place
         copy = volume_of(two)
         print(f"\nOFFLINE COPY VERIFIED. Write this line in your record:\n  {shown(two.relative_to(copy))}  on {shown(copy.name)}"
               f"  {done['files']:,} files  {size(done['bytes'])}\nand save the value below like that of your inventory.")
     print("Contents SHA-256:", done["value"].hexdigest())
+    print(f"(Earlier versions of rrbackup showed this instead, which didn't cover tags: {done['old'].hexdigest()})")
 
 
 COMMANDS = {
@@ -1635,7 +1805,7 @@ COMMANDS = {
     "backup": (backup, "back up the drive"),
     "records": (save_records, "copy this Mac's inventory of backups to another drive"),
     "list": (list_backups, "list the backups stored online"),
-    "check": (check, "download and check everything stored online"),
+    "check": (check, "download and check all data of the backups"),
     "find": (find, "find a file or folder in the backups"),
     "restore": (restore, "restore files, on this or any other Mac"),
     "compare": (compare_folders, "compare every file in two drives or folders"),
@@ -1663,11 +1833,15 @@ def main():
                         help="with check: read only the parts that an interrupted check did not finish")
     parser.add_argument("--data-only", action="store_true",
                         help="with check: read the stored data, even if backups are missing or you have no inventory value")
+    parser.add_argument("--salvage", action="store_true",
+                        help="with restore: also use copies that this Mac kept, if something is missing online")
     parser.add_argument("--offline", action="store_true",
                         help="with compare: also prove that the copy is on another physical, encrypted drive")
     args = parser.parse_args()
     if (args.resume or args.data_only) and args.command != "check":
         parser.error("--continue and --data-only are for check only")
+    if args.salvage and args.command != "restore":
+        parser.error("--salvage is for restore only")
     if args.offline and args.command != "compare":
         parser.error("--offline is for compare only")
     try:
@@ -1685,6 +1859,8 @@ def main():
                 check(args.resume, args.data_only)
             elif args.command == "compare":
                 compare_folders(args.offline)
+            elif args.command == "restore":
+                restore(args.salvage)
             else:
                 COMMANDS[args.command][0]()
     except Stop as problem:

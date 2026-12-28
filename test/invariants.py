@@ -35,7 +35,7 @@ class Backup(unittest.TestCase):
     def attempt(self, listings, new=B, count=1, checked=0, lost=()):
         """Run a backup against made-up answers. Returns what it printed, recorded and confirmed."""
         state = dict(format=2, source="/Volumes/Test", uuid="drive", snapshots=[b.entry(A)])
-        box = Mock(lost=lost)
+        box = Mock(lost=lost, unreadable=set())
         box.confirm.return_value = B["status_id"]
         box.backup.return_value = (dict(snapshot_id=new["id"], total_files_processed=count, files_new=1, files_changed=0,
                                         total_bytes_processed=1, data_added=1), {})
@@ -113,13 +113,13 @@ class Records(unittest.TestCase):
 
     def test_history(self):
         """Backups that are missing, unknown or have a different note than the one in the records are noticed."""
-        state, box = dict(format=2, snapshots=[b.entry(A), b.entry(B)]), Mock(lost=())
+        state, box = dict(format=2, snapshots=[b.entry(A), b.entry(B)]), Mock(lost=(), unreadable=set())
         with quiet():
             b.same_history(box, state, rows(A, B))
             for odd in ((A,), (A, B, C), (A, dict(B, unread=1)), (A, dict(B, status_id="e"*64)),
                         (A, dict(B, unread=None, status_id=None))):
                 self.assertRaises(b.Stop, b.same_history, box, state, rows(*odd))
-            self.assertRaises(b.Stop, b.same_history, Mock(lost={"x"}), state, rows(A, B))
+            self.assertRaises(b.Stop, b.same_history, Mock(lost={"x"}, unreadable=set()), state, rows(A, B))
 
     def test_default_restore(self):
         for unread in (1, None):
@@ -128,7 +128,7 @@ class Records(unittest.TestCase):
 
     def test_missing_backups(self):
         """Any difference is noticed when restoring, with and without records, and each problem is shown once."""
-        full = dict(format=2, snapshots=[b.entry(A), b.entry(B)])
+        full = dict(format=2, repository="a" * 64, snapshots=[b.entry(A), b.entry(B)])
         no_note = dict(status_id=None, unread=None)
         for state, lost, online, reason in (
                 (full, (), (A, B), None), (full, (), (A, B, C), b.UNKNOWN), (None, (), (A,), b.NO_RECORDS),
@@ -139,7 +139,7 @@ class Records(unittest.TestCase):
                 (dict(full, snapshots=[b.entry(dict(A, **no_note)), b.entry(B)]), (), (A, B), b.LATER),
                 (dict(full, format=1, snapshots=[dict(id=x["id"], time="", kind="drive") for x in (A, B)]), (), (A, B), b.LATER)):
             with self.subTest(lost=lost, online=[(x["id"][0], x["unread"]) for x in online]), quiet() as out:
-                self.assertIs(b.doubt(Mock(lost=set(lost)), state, rows(*online)), reason)
+                self.assertIs(b.doubt(Mock(lost=set(lost), unreadable=set()), state, rows(*online)), reason)
                 self.assertEqual(out.getvalue().count("WARNING"), reason is b.MISSING)
 
     def test_newest_only_without_doubt(self):
@@ -164,7 +164,7 @@ class Records(unittest.TestCase):
             self.assertRaises(b.Stop, b.unspelled, wrong)
 
     def test_gaps(self):
-        box = Mock()
+        box = Mock(unreadable=set())
         box.restic.return_value = json.dumps([dict(snapshot=r["id"], matches=[dict(path="/Volumes/Test/x")])
                                               for r in (A, C)])
         with patch.object(b, "open_any", return_value=(box, rows(A, B, C), None)), patch.object(b, "load"), \
@@ -186,7 +186,8 @@ class Comparison(unittest.TestCase):
             (one / "._text").write_bytes(b"\0\5\x16\7 tags")
 
             def missing(top=True, foreign=True):
-                done = dict(files=0, bytes=0, next=1e20, companions=0, foreign=foreign, value=hashlib.sha256())
+                done = dict(files=0, bytes=0, next=1e20, companions=0, foreign=foreign, value=hashlib.sha256(),
+                            old=hashlib.sha256())
                 return {path.name for _, path in b.differences(one, two, done, top)}, done["companions"]
             self.assertEqual(missing(), (set(), 1))
             self.assertEqual(missing(top=False), ({".Trashes"}, 1))
@@ -240,7 +241,7 @@ class Connection(unittest.TestCase):
 
     def test_late_note(self):
         """A note that arrives after the records were saved is accepted. A known one can't change or disappear."""
-        box = Mock(lost=set())
+        box = Mock(lost=set(), unreadable=set())
         early, late, partial = row(1, status_id=None, unread=None), A, row(1, unread=3)
         for recorded, online, good in ((early, late, True), (early, partial, True), (early, early, True), (late, late, True),
                                        (late, early, False), (late, partial, False), (partial, late, False),

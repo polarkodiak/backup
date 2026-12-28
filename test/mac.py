@@ -2,6 +2,7 @@
 import contextlib
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import re
@@ -13,6 +14,7 @@ import unicodedata
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import docs
 from fixture import Terminal, b
 from scenarios import MacVolumes, attribute
 
@@ -56,6 +58,56 @@ def installed():
         shell(f"sudo chmod -N {place}")
     b.check_tools()
     print("PASS installation and its protection")
+
+
+def own_programs():
+    """Every program that the guides use is part of macOS itself. python3 and git are not: until someone installs Apple's
+    command line tools, those files only open a window that offers to install them. The installer needs python3 and asks."""
+    used = set()
+    for page in Path(__file__).resolve().parents[1].glob("*/*.md"):
+        for _, body in docs.blocks(page.read_text()):
+            used |= {word for word in re.findall(r"[a-z][a-z0-9_-]+", re.sub(r"'[^']*'", "", body))
+                     if any((Path(folder) / word).is_file() for folder in ("/bin", "/usr/bin", "/sbin", "/usr/sbin"))}
+    assert {"diff", "shasum", "jq", "plutil", "diskutil", "ssh-keyscan", "ssh-keygen", "fdesetup", "mktemp"} <= used, used
+    for name in sorted(used):
+        path = next(Path(folder) / name for folder in ("/bin", "/usr/bin", "/sbin", "/usr/sbin") if (Path(folder) / name).is_file())
+        opened = subprocess.run(["otool", "-L", str(path)], capture_output=True, text=True).stdout
+        assert "xcselect" not in opened, f"{path} works only with Apple's command line tools"
+    assert "xcselect" in subprocess.check_output(["otool", "-L", "/usr/bin/python3"], text=True)  # So this is how to see it.
+    print("PASS programs that the guides use:", *sorted(used))
+
+
+def tags():
+    """Finder tags and other attributes belong to a copy, so they change the value that shows whether it is still the same."""
+    with tempfile.TemporaryDirectory() as folder:
+        one, two = Path(folder).resolve() / "one", Path(folder).resolve() / "two"
+
+        def attribute_of_both(name, value):
+            for path in (one, two):
+                subprocess.run(["xattr", "-wx", name, value.encode().hex(), str(path / "a.txt")], check=True)
+
+        def compare():
+            seen = io.StringIO()
+            with patch("builtins.input", side_effect=[str(one), str(two)]), patch.object(b, "stay_awake"), patch.object(b, "ROOT", Path(folder)), \
+                 contextlib.redirect_stdout(seen):
+                b.compare_folders()
+            return re.findall(r"\b[0-9a-f]{64}\b", seen.getvalue())
+        for path in (one, two):
+            path.mkdir()
+            (path / "a.txt").write_text("x")
+        values, old = zip(compare())
+        for name, value in (("com.apple.metadata:_kMDItemUserTags", "red"), ("com.apple.metadata:_kMDItemUserTags", "blue"),
+                            ("com.apple.ResourceFork", "fork"), ("com.apple.ResourceFork", "Fork"), ("mine", "1")):
+            attribute_of_both(name, value)
+            new, same = compare()
+            assert new not in values and (same,) == old, (name, value)
+            values += (new,)
+            subprocess.run(["xattr", "-wx", name, "00", str(two / "a.txt")], check=True)
+            refuses("DIFFERENT", compare)
+            attribute_of_both(name, value)
+        attribute_of_both("com.apple.quarantine", "0081;00000000;Safari;")  # macOS changes these by itself.
+        assert compare()[0] == values[-1]
+    print("PASS the value of a copy covers its tags")
 
 
 def ordinary_use():
@@ -165,8 +217,20 @@ def offline_copy():
                 place.mkdir(exist_ok=True)
                 (place / "photo.jpg").write_text("x")
 
+            # What this Mac has recorded: the drive, a backup of it, and where that was restored.
+            root, sid = Path(folder) / "records", "b" * 64
+            root.mkdir(mode=0o700)
+            state = dict(format=2, provider="hetzner", login="u1-sub1", source=str(source), uuid=b.inspect_volume(source), repository="a" * 64,
+                         snapshots=[dict(id=sid, kind="drive", time="2026-01-01 10:00", status_id="c" * 64, unread=0)])
+            (root / "state.json").write_text(json.dumps(state))
+            (root / "state.json").chmod(0o600)
+
+            def record(copy):
+                with patch.object(b, "ROOT", root):
+                    b.remember(copy / "Restored-x", b.inspect_volume(copy), dict(id=sid))
+
             def compare(copy):
-                with patch("builtins.input", side_effect=[source.name, f"{copy.name}/Restored-x"]), \
+                with patch("builtins.input", side_effect=[source.name, f"{copy.name}/Restored-x"]), patch.object(b, "ROOT", root), \
                      patch.object(b, "stay_awake"), contextlib.redirect_stdout(io.StringIO()) as output:
                     b.compare_folders(offline=True)
                 return output.getvalue()
@@ -177,10 +241,16 @@ def offline_copy():
                 return {key: value for key, value in describe(item).items() if key not in ("BusProtocol", "VirtualOrPhysical")}
             with patch.object(b, "describe_volume", as_if_real):
                 assert b.physical_drives(source) == b.physical_drives(same) != b.physical_drives(other)
+                refuses("no record that Restored-x is a finished restore", compare, other)
+                record(same)
+                record(other)
                 seen = compare(other)
                 assert "different physical drive" in seen and "SAME. All 1 files" in seen and "OFFLINE COPY VERIFIED" in seen
                 assert not (other / "Restored-x").exists() and (other / "Verified-x/photo.jpg").is_file()
                 refuses("same physical drive", compare, same)
+                # Finder's name for it doesn't matter, only this Mac's record of that folder.
+                (other / "Verified-x").rename(other / "Restored-x")
+                assert "OFFLINE COPY VERIFIED" in compare(other)
         finally:
             for image in images:
                 image.close()
@@ -248,5 +318,5 @@ def install_again():
     print("PASS installing again")
 
 
-for test in (installed, ordinary_use, drives, foreign_drive, offline_copy, updates, install_again):
+for test in (installed, own_programs, tags, ordinary_use, drives, foreign_drive, offline_copy, updates, install_again):
     test()

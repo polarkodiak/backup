@@ -52,6 +52,8 @@ def case(provider=HETZNER, backups=1):
         w = story.w
         w.provider, w.login = provider, "u123456-sub1" if provider is HETZNER else "abcd1234"
         w.mac = w.macs[0]
+        w.online_rows = lambda: b.Box.snapshots(SimpleNamespace(
+            restic=lambda *args: w.restic(args[0], *args[1:], *(w.online.rows if args[0] == "snapshots" else ()))[1])).values()
         with model.simulated(w):
             if backups is not None:
                 story.act(w.mac, "start")
@@ -92,7 +94,7 @@ def setup():
             w.stops("start", "No drive named", drive="Photo")
             for answer in ("", "new", "yes"):
                 w.stops("start", "Nothing was changed", new=answer)
-            for text in ("backup", "list", "check", "records"):
+            for text in ("backup", "check", "records", "compare --offline"):
                 w.stops(text, "no backup set up")
     with case(HETZNER, None) as w:
         # Another file is in the directory, or a backup that this Mac doesn't know.
@@ -389,9 +391,52 @@ def restoring():
             w.stops(text, "no backups of a drive here yet")
 
 
+def reconnected_again():
+    """Records that already hold something stay as they are, except those whose value was never shown."""
+    def cut_off(w):
+        """Reconnect on a new Mac, cut off between storing the records and showing their value."""
+        new = model.Mac(w.base, "new" + os.urandom(3).hex())
+        with patch.object(b, "show_inventory", Mock(side_effect=KeyboardInterrupt)):
+            w.stops("reconnect", "interrupted", mac=new, matches="MATCHES", status=130, unchanged=False)
+        assert new.state() and not new.values
+        return new
+    with case() as w:
+        new = cut_off(w)
+        w.stops("reconnect", "Nothing was changed", mac=new, matches="")
+        w.online.repository, kept = "d" * 64, w.online.repository
+        w.stops("reconnect", "records are of another backup", mac=new, matches="MATCHES")
+        w.online.repository = kept
+        # A backup that the unshown records know is gone, or only its note. Another one hides that at first sight.
+        sid, = w.online.ever
+        note, = w.online.notes(sid)
+        for gone, words in (((sid, note), "Stopped because backups are missing"), ((note,), "changed or deleted")):
+            rows = {other: w.online.rows.pop(other) for other in gone}
+            w.online.add(dict(time="2026-12-25T13:00:00Z", hostname="rrbackup", paths=[str(w.source)], tags=["drive"]), {})
+            w.stops("reconnect", words, mac=new, matches="MATCHES")
+            del w.online.rows[w.online.ever.pop()]
+            w.online.rows.update(rows)
+        assert "RECONNECTED" in w.command(new, "reconnect", matches="MATCHES")[0]
+        w.stops("reconnect", "already has a backup set up", mac=new, matches="MATCHES")
+    # Whatever else is on this Mac isn't replaced, also not if a file of an earlier reconnect is still there.
+    with case() as w:
+        new = cut_off(w)
+        (new.root / "state.json").write_bytes((w.mac.root / "state.json").read_bytes() + b"\n")
+        w.stops("reconnect", "already has a backup set up", mac=new, matches="MATCHES")
+        (new.root / "unshown.txt").write_text("")
+        w.stops("reconnect", "already has a backup set up", mac=new, matches="MATCHES")
+    with case() as w:  # Records that recover has just adopted.
+        w.command(w.mac, "records", just_saved=w.mac.values[-1])
+        path, = (w.volumes / "Records").iterdir()
+        new = model.Mac(w.base, "adopted")
+        w.command(new, "recover", file=str(path), with_it=w.mac.values[-1], adopt="ADOPT")
+        assert (new.root / "state.json").read_bytes() == path.read_bytes()
+        w.stops("reconnect", "already has a backup set up", mac=new, matches="MATCHES")
+
+
 def another_mac():
     with case() as w:
         new = model.Mac(w.base, "new")
+        assert "Backup 1  " in w.command(new, "list")[0] and "DATA CHECKED. " in w.command(new, "check --data-only")[0]
         for answer in ("", "matches", "yes"):
             w.stops("reconnect", "Nothing was changed", mac=new, matches=answer)
         w.stops("reconnect", "These backups were made from", mac=new, drive="Spare")
@@ -501,8 +546,10 @@ def comparing():
             assert ("SAME. " in output) == (not status) == ("Contents SHA-256: " in output), output
             assert ("VERIFIED" in output) == (offline and not status), output
             return output.partition("Contents SHA-256: ")[2].strip()
-        copy = w.spare / "Restored-x"
-        shutil.copytree(w.source, copy, symlinks=True)
+        def restored():
+            output = w.command(w.mac, "restore", newest="")[0]
+            return Path(output.split("Your files are in ")[1].splitlines()[0])
+        copy = restored().rename(w.spare / "Restored-x")
         compare("Photos", "Photos", "two separate folders", status=1, offline=False)
         compare("Photos", "Photos/Trips", "two separate folders", status=1, offline=False)
         compare("Photos/Trips", "Photos", "two separate folders", status=1, offline=False)
@@ -525,10 +572,37 @@ def comparing():
             compare("Photos", "Spare/Restored-x", "One of the drives changed", status=1)
         # Only the folder on the other drive gets the name, and only if rrbackup made it.
         compare("Photos", "Spare", "Give the whole drive", status=1)
-        for name, after in (("mine", "mine"), ("Restored-y", "Verified-y")):
+        for number, name in enumerate(("mine", "Restored-y", "Part-y", "Unfinished-y", None), 1):
+            folder = restored()  # Finder's name doesn't matter. What counts is that rrbackup finished this folder.
+            after = folder.name.replace("Restored", "Verified") + f"-{number}" * (number > 1)
+            folder = folder.rename(folder.with_name(name)) if name else folder
+            compare("Photos", "Spare/" + folder.name, "OFFLINE COPY VERIFIED", f"{after}  on Spare", "2 files")
+            assert (w.spare / after).is_dir() and not folder.exists()
+        # The same again, and then a folder that only looks like one that rrbackup made.
+        compare("Photos", "Spare/" + after, "OFFLINE COPY VERIFIED", f"{after}  on Spare")
+        for name in ("Restored-2026-12-25-1200-ab12cd34", "Verified-2026-12-25-1200-ab12cd34", "Part-z", "Unfinished-z", "z"):
             shutil.copytree(w.source, w.spare / name, symlinks=True)
-            compare("Photos", "Spare/" + name, "OFFLINE COPY VERIFIED", f"{after}  on Spare", "2 files")
-            assert (w.spare / after).is_dir()
+            compare("Photos", "Spare/" + name, "no record that " + name + " is a finished restore", status=1)
+            assert (w.spare / name).is_dir()
+        shutil.move(w.spare / after, w.spare / "z")
+        compare("Photos", "Spare/z/" + after, "no record that", status=1)
+        # A restore of one part of a backup, one that didn't finish, and one on another Mac are not in the records either.
+        for options in (dict(path="/two.txt"), dict(path="/Trips")):
+            output = w.command(w.mac, "restore", newest="", **options)[0]
+            compare("Photos", output.split("Your files are in ")[1].splitlines()[0], "no record that", status=1)
+        w.online.damaged.add("x")
+        output = w.command(w.mac, "restore", newest="")[0]
+        w.online.damaged.clear()
+        compare("Photos", next(line for line in output.splitlines() if line.startswith(str(w.spare))), "no record that", status=1)
+        for text in ("[]", "{", "null", "[1]", "[{}]"):
+            (w.mac.root / "restored.json").write_text(text)
+            compare("Photos", "Spare/Restored-x", "no record that", status=1)
+        # Another drive than the one that is backed up, or another one with the same name for the copy.
+        copy = restored()
+        w.ids["Photos"], kept = "another", w.ids["Photos"]
+        compare("Photos", "Spare/" + copy.name, "not the drive in this Mac's records", status=1)
+        w.ids["Photos"], w.ids["Spare"] = kept, "another"
+        compare("Photos", "Spare/" + copy.name, "no record that", status=1)
         with patch.object(b.os.path, "ismount", lambda path: str(path) == "/"):
             compare(str(w.source), str(w.spare), "No drive named", status=1, offline=False)
         # Each single change to a copy is found, and a value never stands for anything else than what was compared.
@@ -581,11 +655,11 @@ def comparing():
         for path in (one / "._pipe", two / "._pipe", one / "._a"):
             path.unlink()
         # Tags, and the names that say what a folder holds.
-        with patch.object(b, "attributes", lambda path: {"tag": str(path)[-2:] if path.name == "a" else ""}):
+        with patch.object(b, "attributes", lambda path: {"tag": path.name.encode()}):
             shutil.rmtree(two)
             shutil.copytree(one, two, symlinks=True)
             compare(str(one), str(two), offline=False)
-        with patch.object(b, "attributes", lambda path: {"tag": "/one/" in str(path)}):
+        with patch.object(b, "attributes", lambda path: {"tag": bytes("/one/" in str(path))}):
             compare(str(one), str(two), "different tags or attributes", status=3, offline=False)
         for kind, words in (("Part", "holds only one part"), ("Unfinished", "did not finish")):
             for name in ("one", "two"):
@@ -715,9 +789,7 @@ def words():
         for name in ("shown.json", "showing.json", "before.json"):
             (w.mac.root / name).unlink()
         assert value not in w.stops("start", "Setup is already complete")
-        assert value not in w.stops("reconnect", "Compare the last line", "Nothing was changed", matches="")
-        says(w.command(w.mac, "reconnect", matches="MATCHES")[0], "RECONNECTED", value)
-        w.stops("reconnect", "already has a backup set up")
+        assert value not in w.stops("reconnect", "already has a backup set up", matches="MATCHES")
     old = dict(total_files_processed=1000, total_bytes_processed=10 ** 10)
     for files, added, unusual in ((1000, 0, False), (750, 25 * 10 ** 8, False), (749, 0, True), (1000, 25 * 10 ** 8 + 1, True)):
         with contextlib.redirect_stdout(io.StringIO()) as out:
@@ -831,17 +903,47 @@ def connection():
             w.stops("list", "Unexpected list")
         with patch.object(w.online, "rows", {"a": dict(row, id="latest")}):
             w.stops("list", "Unexpected list")
-    # Three failures of the same stored file prove damage. A restore continues instead, to get back the rest.
-    text = "ERROR : abc: Failed to copy: failed to authenticate decrypted block - bad password?\n"
-    for lines, words in ((text * 2 + "fine\n", None), (text * 3, "is damaged"), (text, "is damaged"), ("Load(<data>) failed\nother\n", None)):
-        for go_on in (True, False):
-            process = Mock(stderr=io.BytesIO(lines.encode()), stdin=io.BytesIO(), wait=lambda: 0)
-            box = b.Box(HETZNER, {}, "x")
-            with patch.object(b.subprocess, "Popen", lambda *args, **options: process), contextlib.redirect_stderr(io.StringIO()) as shown, \
-                 contextlib.redirect_stdout(shown):
-                damaged = "ERROR" in lines and not go_on
-                refuses("is damaged", box.visible, "check") if damaged else box.visible("restore", stop_if_damaged=not go_on)
-            assert process.kill.called == (lines == text * 3 and not go_on) and "ERROR" not in shown.getvalue()
+    # Three failures of the same stored file prove damage. A restore continues with what it can do without that file.
+    for name in ("data/ab/abcd", "snapshots/abcd", "index/abcd", "keys/abcd", "config"):
+        text = f"rclone: 2026/12/28 09:22:33 ERROR : {name}: Didn't finish writing GET request (wrote 0/9 bytes): failed to authenticate decrypted block - bad password?\n"
+        for lines, ever in ((text * 2 + "fine\n", True), (text * 3, True), (text, True), ("Load(<data>) failed, retrying after 1s\nother\n", False)):
+            for command in ("check", "restore", "list"):
+                process = Mock(stderr=io.BytesIO(lines.encode()), stdin=io.BytesIO(), stdout=io.BytesIO(b"answer"), wait=lambda: 0)
+                box = b.Box(HETZNER, {}, "x")
+                with patch.object(b.subprocess, "Popen", lambda *args, **options: process), contextlib.redirect_stderr(io.StringIO()) as shown, \
+                     contextlib.redirect_stdout(shown):
+                    final = command != "restore" or not name.startswith(("data/", "snapshots/"))
+                    act = box.restic if command == "list" else lambda *args: box.visible(*args, stop_if_damaged=command != "restore")
+                    if ever and (command != "restore" or final and lines == text * 3):
+                        try:
+                            act(command)
+                        except b.Damaged as problem:
+                            assert problem.name == name and "is damaged" in str(problem)
+                        else:
+                            raise AssertionError(f"{command} goes on although {name} is damaged")
+                    else:
+                        assert act(command) == (b"answer" if command == "list" else 0)
+                assert process.kill.called == (lines == text * 3 and final) and "ERROR" not in shown.getvalue(), (name, command, lines)
+                assert ("DAMAGED: " + name[:20] in shown.getvalue()) == ever and ("for up to 15 minutes, then continuing" in shown.getvalue()) == (ever and not final)
+                assert ("Trying again for up to 15 minutes" in shown.getvalue()) == (not ever and command == "list"), shown.getvalue()
+    # Only one entry is damaged. All others can still be used, and nothing says that all is well.
+    for number, others in ((0, "2"), (1, "1")):
+        with case(backups=2) as w:
+            sid = w.online.ever[number]
+            w.online.broken[sid] = w.online.rows.pop(sid)
+            for text in ("backup", "check"):
+                w.stops(text, "is damaged online and can't be read: " + sid[:8], "STOP")
+            assert "WARNING: an entry about" in w.command(w.mac, "find", pattern="two.txt")[0]
+            new = model.Mac(w.base, "new")
+            for mac in (w.mac, new):
+                output = w.command(mac, "restore", number="1")[0]
+                assert "FILES MAY BE MISSING" in output and not w.offered and "WARNING: backups are missing or were changed" in output, output
+            w.stops("reconnect", "Something in the online backup is damaged", mac=new, matches="MATCHES")
+            # Whatever else can't be read concerns all of them.
+            with patch.object(w, "restic", lambda *args: (1, b"", b"ERROR : index/ab: failed to authenticate decrypted block\n" * 3)):
+                w.stops("list", "Data in the online backup is damaged")
+            w.online.rows.clear()
+            w.stops("list", "no backups of a drive here yet", "can't be read")
     with case() as w:
         b_lock = open(w.mac.root / "lock", "w")
         b.fcntl.flock(b_lock, b.fcntl.LOCK_EX)
@@ -865,10 +967,36 @@ def passwords():
         refuses(words, b.understood, "Crypt", typed)
     with patch.object(b.sys, "stdout", io.StringIO()):
         refuses("private Terminal window", b.show_passwords)
+    with patch.object(b, "input", lambda prompt: good, create=True):  # matrix.py tries every form at every question.
+        refuses("That looks like a password", b.ask, "?")
+    # The passwords are erased in any case. That the clipboard is empty is said only if it is.
+    for status, end in ((None, KeyboardInterrupt), (0, None), (1, None)):
+        screen = io.StringIO()
+        screen.isatty = lambda: True
+        answers = iter(["Hetzner", end or ""])
+
+        def answer(prompt):
+            reply = next(answers)
+            if reply is KeyboardInterrupt:
+                raise reply
+            return reply
+        with patch.object(b.subprocess, "run", lambda *args, **options: SimpleNamespace(returncode=status or 0)), patch.object(b.sys, "stdout", screen), \
+             patch.object(b.sys, "stderr", screen), patch.object(b, "input", answer, create=True):
+            if end:
+                try:
+                    b.show_passwords()
+                except KeyboardInterrupt:
+                    assert screen.getvalue().endswith("\033[2J\033[?1049l"), repr(screen.getvalue()[-60:])
+                    continue
+                raise AssertionError("Control-C had no effect")
+            b.show_passwords()
+        seen = screen.getvalue().split("\033[2J\033[?1049l")
+        assert len(seen) == 2 and all(f"{name}1-" in seen[0] and f"{name}1-" not in seen[1] for name in b.NAMES), seen[1]
+        assert ("the clipboard is empty" in seen[1]) == (status == 0) == ("could not clear the clipboard" not in seen[1]), seen[1]
 
 
 REAL = {name: getattr(b, name) for name in ("check_tools", "verified_key", "require_mac")}
-CASES = (setup, records, backing_up, checking, restoring, another_mac, rescuing, ssh_keys, comparing, words, drives, connection, passwords)
+CASES = (setup, records, backing_up, checking, restoring, reconnected_again, another_mac, rescuing, ssh_keys, comparing, words, drives, connection, passwords)
 
 
 def main():

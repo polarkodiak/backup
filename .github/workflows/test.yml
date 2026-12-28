@@ -20,6 +20,8 @@ jobs:
       - name: Check the documentation, every refusal and every promise
         run: |
           /usr/bin/python3 test/docs.py
+          /usr/bin/python3 test/guide.py
+          /usr/bin/python3 test/matrix.py
           /usr/bin/python3 test/invariants.py
           /usr/bin/python3 test/refusals.py
           /usr/bin/python3 test/model.py 90 "$GITHUB_RUN_NUMBER"00000

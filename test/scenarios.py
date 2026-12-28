@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import secrets
 import shutil
 import signal
@@ -547,7 +548,7 @@ def interrupted_check(c):
     note = path.read_text()
     flip_a_byte(max((p for p in c.store.rglob("*") if p.is_file()), key=lambda p: p.stat().st_size))
     c.settle()
-    c.run("check --continue", *c.secrets(), has=("IN SEVERAL RUNS", "were not read again"),
+    c.run("check --continue", *c.secrets(), has=("IN SEVERAL RUNS", "Only 0 of 3 parts were read just now", "may have changed since"),
           lacks=("FULL CHECK COMPLETE", "downloading and checking"))
     # Notes that are too old, impossible or about other backups don't count.
     today = json.loads(note)["days"]["1"]  # On the Mac, which can be in another time zone than this test.
@@ -743,8 +744,8 @@ def comparing(c):
           has=("missing in the copy: ", ".TemporaryItems"))
     (copy / "aside").rename(kept)
     c.extra["separate"] = True
-    c.run("compare --offline", ("the originals: ", c.source.name + "/Trips"), ("the copy: ", target + "/Trips"), status=1,
-          has="Give the whole drive")
+    # Without this Mac's own records, no folder counts as an offline copy.
+    c.run("compare --offline", status=1, has="no backup set up", lacks=("the originals: ", "SAME", "VERIFIED"))
     c.extra = {}
     c.run("compare", ("the originals: ", "Not Connected"), status=1, has="No drive named")
     c.run("compare", ("the originals: ", c.source.name), ("the copy: ", c.spare.name + "/nope"), status=1, has="no folder")
@@ -990,6 +991,86 @@ def damaged(c):
     assert before == sorted(str(p) for p in c.store.rglob("*")), "rescue changed something"
 
 
+def stored_files(c):
+    """Take away, damage or exchange each kind of file that is stored online. This Mac still has its own copies of some of
+    them. Nothing may be called complete or intact then."""
+    c.start()
+    c.backup()
+    (c.source / "Trips/later.txt").write_text("later")
+    c.backup(has="Backup 2 ")
+    box, state = c.box(), c.state()
+    first, newest = state["snapshots"][-2:]
+    index = {sid: json.loads(box.restic("cat", "index", sid, "--no-lock"))["packs"] for sid in box.restic("list", "index", "--no-lock").decode().split()}
+    trees = {row["id"]: row["tree"] for row in json.loads(box.restic("snapshots", "--json", "--no-lock"))}
+
+    def holding(blob):
+        """The index and the data file that hold this piece."""
+        return next((sid, pack["id"]) for sid, packs in index.items() for pack in packs if any(item["id"] == blob for item in pack["blobs"]))
+    place, folders = holding(trees[newest["id"]])
+    contents = max((pack for packs in index.values() for pack in packs), key=lambda pack: sum(item["length"] for item in pack["blobs"]))["id"]
+    older = holding(trees[first["id"]])[1]
+    kinds = {"config": "config", "key": "keys/" + box.restic("list", "keys", "--no-lock").decode().split()[0], "backup": "snapshots/" + newest["id"],
+             "note": "snapshots/" + newest["status_id"], "folders": f"data/{folders[:2]}/{folders}",
+             "contents": f"data/{contents[:2]}/{contents}", "index": "index/" + place, "older backup": "snapshots/" + first["id"], "older folders": f"data/{older[:2]}/{older}"}
+    assert len(set(kinds.values())) == len(kinds), kinds
+    names = b.run([str(TOOLS / "rclone"), "cryptdecode", "--reverse", "secret:", *("restic/" + name for name in kinds.values())], box.env)
+    stored = {kind: c.folder / "backup" / line.split("\t")[1].strip() for kind, line in zip(kinds, names.decode().splitlines())}
+    assert all(path.is_file() for path in stored.values()), names
+    helped, big = set(), False
+
+    def attempt(command, *steps):
+        """What a command says, and the folder that it restored. It can stop before a question, if it can't open the backup."""
+        began, terminal = time.time(), c.begin(command)
+        try:
+            for prompt, reply in steps:
+                terminal.answer(prompt, reply)
+        except (AssertionError, OSError):
+            pass
+        seen = terminal.finish()
+        assert big or time.time() - began < 60, f"{command} took {time.time() - began:.0f} s\n{seen[-2000:]}"
+        return seen, c.restored(seen) if "Your files are in " in seen else None
+    restore = *c.secrets(), ("umber", "2"), ALL, ("own disk: ", c.spare.name)
+    for kind, change in [(kind, change) for kind in list(kinds)[:7] for change in ("missing", "damaged")] + [("backup", "exchanged"), ("folders", "exchanged")]:
+        path, where = stored[kind], f"{kind} {change}"
+        kept = path.read_bytes()
+        big = kind in ("folders", "contents")  # restic tries these several times, even if they are gone.
+        path.chmod(0o600)
+        if change == "missing":
+            path.unlink()
+        elif change == "damaged":
+            flip_a_byte(path)
+        else:
+            path.write_bytes(stored["older " + kind].read_bytes())
+        c.settle()
+        seen, _ = attempt("check", *c.secrets())
+        assert "STOP" in seen and "FULL CHECK COMPLETE" not in seen, (where, seen[-2000:])
+        if not big or change == "exchanged":
+            seen, _ = attempt("check --data-only", *c.secrets())
+            assert "STOP" in seen and "DATA CHECKED" not in seen or "WARNING" in seen, (where, seen[-2000:])
+        if not big or (kind, change) == ("folders", "missing"):  # The others can take 15 minutes. damaged() has one of them.
+            seen, folder = attempt("restore", *restore)
+            # If only a note or the entry of a backup is gone, the files are all there. But there is a warning.
+            assert "RESTORE COMPLETE" not in seen and ("WARNING" in seen and "MAY BE MISSING" in seen if folder else "STOP" in seen), (where, seen[-2000:])
+        if kind == "folders" and change == "missing":
+            # What this Mac still has can help, also after the commands above, but isn't called complete either.
+            seen, folder = attempt("restore --salvage", *restore)
+            assert "RESTORE COMPLETE" not in seen and bool(folder) == ("COPIES KEPT ON THIS MAC" in seen), (where, seen[-2000:])
+            if folder:
+                same(c.source, folder)
+                helped.add(kind)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(kept)
+        c.settle()
+        for folder in c.spare.glob("*-20*"):
+            shutil.rmtree(folder)
+    assert "folders" in helped, helped  # These are among the copies that restic keeps.
+    # Everything is back. Then all of it is complete again.
+    assert "FULL CHECK COMPLETE" in attempt("check", *c.secrets())[0]
+    seen, folder = attempt("restore", *c.secrets(), NEWEST, ALL, ("own disk: ", c.spare.name))
+    assert "RESTORE COMPLETE. Every restored file came from the online backup" in seen, seen[-2000:]
+    same(c.source, folder)
+
+
 def rehearsal(c):
     """The last part of step 8 for Hetzner, answered as the guide says."""
     c.start()
@@ -1117,7 +1198,7 @@ def guide_commands(c):
         # The shell shows the pasted text, questions included, until this says that it runs it. Only then answer.
         zsh.expect("\x1b[?2004l")
         for prompt, reply in replies:
-            zsh.answer(prompt, reply)
+            zsh.expect(prompt) if reply is None else zsh.answer(prompt, reply)
         zsh.expect(result)
         return zsh.seen[zsh.at:]
     paste(clean, result="% ")
@@ -1137,7 +1218,7 @@ def guide_commands(c):
     paste(manual[1], result="% ")
     paste(manual[2], result="% ")
     paste(manual[3], ("Backup ID: ", "x"), ("Drive to restore to: ", c.spare.name),
-          result="The server's identity is not verified")
+          result="The server's identity or a password is not verified")
     zsh.expect("Restored and verified: NO")
     paste("echo still-here", result="\nstill-here")
     assert not any(f"{word} password: " in zsh.seen[before:] for word in b.NAMES) and "for repository" not in zsh.seen[before:]
@@ -1147,7 +1228,19 @@ def guide_commands(c):
         paste(manual[0], ("username: ", c.user), (new, wrong), result="verified: NO, stop here")
     paste(manual[0], ("username: ", c.user), (new, c.server.pin), result="verified: yes")
     paste(manual[0].replace(c.provider.pin, c.server.pin), ("username: ", c.user), (new, ""), result="verified: yes")
-    paste(manual[1], *[(f"{n} password: ", c.pw[n]) for n in ("Access", "Crypt", "Salt")], result="% ")
+    # Every other password, and every form that isn't exact, is refused at each prompt before anything is sent.
+    steps, before = [], len(zsh.seen)
+    for wanted in ("Access", "Crypt", "Salt"):
+        good = c.pw[wanted]
+        wrong = [password for name, password in c.pw.items() if name != wanted]
+        wrong += [good.lower(), good[:-1], good + "0", good.replace("-", ""), good.replace("-", " "), good.partition("-")[2], "", "x" * 100, "$(id)",
+                  good[:9] + ("2" if good[9] != "2" else "3") + good[10:], good.replace(wanted, "Restic"), good[:-4] + good[-4:].upper() + "I"]
+        for typed in wrong:
+            steps += [(f"{wanted} password: ", typed), (f"That is not the {wanted} password", None)]
+        steps.append((f"{wanted} password: ", good))
+    paste(manual[1], *steps, result="Passwords ready: yes")
+    zsh.expect("% ")
+    assert not any(password[9:30] in zsh.seen[before:] for password in c.pw.values()), "A password is visible"
     restic = ("password for repository: ", c.pw["Restic"])
     before = len(zsh.seen)
     paste(manual[2], restic, result=f"{when}  {chosen}  {c.source}  complete")
@@ -1171,8 +1264,11 @@ def guide_commands(c):
         nothing(name, says="Not an encrypted external drive: ")
     if not MAC:
         paste("ENCRYPTED=true", result="% ")
-    for wrong in ("", chosen[:7], "0" * 8, c.state_of_test, "x"):
-        nothing(c.spare.name, sid=wrong, says="show exactly one backup with the ID: " + wrong)
+    for wrong in ("", chosen[:7], "0" * 8, c.state_of_test, "x", c.pw["Crypt"], c.pw["Crypt"][7:]):
+        shown = wrong if re.fullmatch("[0-9a-f]{8,64}", wrong) else "\r\n"
+        nothing(c.spare.name, sid=wrong, says="show exactly one backup with the ID: " + shown)
+    for password in (c.pw["Restic"], c.pw["Restic"].lower()):
+        nothing(password, says="Not an encrypted external drive: \r\n")
     # Without records the person decides. With them, the drive with the originals is refused.
     for reply in ("", "yes", "restore"):
         nothing(c.source.name, (sure, reply), says="Restored and ")
@@ -1404,12 +1500,12 @@ class MacVolumes:
 
 
 # The slowest come first, so they overlap with the rest.
-SCENARIOS = (interrupted, setup_interrupted, comparing, changed_inventory, inventory_recovery, unread, second_mac,
+SCENARIOS = (stored_files, interrupted, setup_interrupted, comparing, changed_inventory, inventory_recovery, unread, second_mac,
              sample_interrupted, interrupted_check, routine, ssh_keys, new_mac, wrong_passwords, attacked, finding,
              damaged, old_records, restore_choices, capitals, lost_mac, drive_replaced, damaged_records,
              typed_from_paper, wrong_answers, protected, guide_commands, few_connections, occupied, earlier_version,
              cut_off, rewritten, rehearsal, own_names, dates, forgotten_evidence, everything_lost)
-ONLY = {few_connections: HOSTBRR, earlier_version: HETZNER, rehearsal: HETZNER}
+ONLY = {stored_files: HETZNER, few_connections: HOSTBRR, earlier_version: HETZNER, rehearsal: HETZNER}
 
 
 def attempt(scenario, provider, base, volumes):

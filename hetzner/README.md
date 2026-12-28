@@ -112,6 +112,8 @@ Do this alone, with no screen sharing, and not in view of a camera.
 
    The letters i, l, o and u are never used after the first hyphen. So `0` is always zero and `1` is always one.
 
+   **Type each password only where it belongs.** Crypt, Salt and Restic go only into rrbackup. Drive and Copy go only into Disk Utility and into the window in which macOS asks for a drive's password. Only **Main** and **Access** are for Hetzner's website and logins. If you ever type a password from Sheet 1 anywhere else, treat it as known to someone else and do the last points of [Lock someone out](RECOVERY.md#lock-someone-out).
+
 4. If you want to paste passwords for everyday backups, also save them in your password manager now, except **Copy**, which you need only every three months. A password manager that syncs is only as strong as its own master password. If nothing weaker than these passwords should stand between anyone and your files, keep them only on paper.
 5. Compare every sheet with the screen once more. Then press Return to erase the screen.
 6. Add the FileVault recovery key from step 1 to both copies of Sheet 1.
@@ -127,7 +129,7 @@ Open **Disk Utility** and choose **View > Show All Devices**. In the sidebar, cl
 ### If it says APFS (Encrypted)
 
 1. [Erase the empty drive](#erase-a-drive-and-encrypt-it) and name it `Second Copy`. Use the **Copy** password.
-2. Keep the current password of your own drive for now. You change it in step 8, once other copies of your files exist.
+2. Keep the current password of your own drive for now, and write it on paper. You change it in step 8, once other copies of your files exist.
 
 ### If it says anything else
 
@@ -150,7 +152,7 @@ Your files are not encrypted, or are in a format rrbackup doesn't accept. Don't 
 
 **Erase only a drive that holds nothing you need.** If it holds the only copy, or the only other copy, of any file, stop and use a different drive. This is also true after an attack, a loss or damage.
 
-1. **Unplug every other external drive.** This stops you from erasing the wrong one.
+1. **If a drive with your files is unlocked and you can't find its password, leave it connected and stop here.** Do [Save an unlocked drive](RECOVERY.md#save-an-unlocked-drive) instead. Otherwise eject and unplug every other external drive, so that you can't erase the wrong one.
 2. Open the drive in Finder once more and make sure that you need nothing on it.
 3. In Disk Utility choose **View > Show All Devices**. Under **External**, click the top line of the drive, which usually shows its maker. Check that the capacity is right. **Everything on it will be deleted.**
 4. Click **Erase**. Enter a name without any of the characters `/ \ * ? [ ]`.
@@ -209,7 +211,7 @@ Never use the Storage Box over FTP. It would send the password without encryptio
 
 The inventory is this Mac's list of your backups. Its value, a long number called `Inventory SHA-256`, proves later that nobody changed the list. A saved copy proves that no backup is missing, even if this Mac is lost. Neither holds a password, but the list names your storage login and your drive, so don't publish it.
 
-The first time only, [erase the USB stick and encrypt it](#erase-a-drive-and-encrypt-it). Name it `Records` and use the **Drive** password. If the drive you back up still has an older password, that's fine.
+The first time, and whenever you can't find or open the last one, [erase an empty USB stick and encrypt it](#erase-a-drive-and-encrypt-it). Name it `Records` and use the **Drive** password. If the drive you back up still has an older password, that's fine.
 
 Do this whenever rrbackup shows a line starting with `Inventory SHA-256`:
 
@@ -266,7 +268,7 @@ A backup counts only once you have restored it. Until the end of this step, don'
    - Press Return for the newest backup and Return again for everything.
    - Type `Second Copy` as the drive to restore to.
 
-3. Wait for `RESTORE COMPLETE`. The last line shows the new folder, for example `/Volumes/Second Copy/Restored-2026-12-25-1530-ab12cd34`. Its name holds the date and the ID of the backup. If a restore is interrupted, the name starts with `Unfinished-` instead. Never use such a folder. Run the restore again.
+3. Wait for `RESTORE COMPLETE`. rrbackup takes nothing from earlier runs on this Mac for this, so it shows that everything you need is really stored online. The last line shows the new folder, for example `/Volumes/Second Copy/Restored-2026-12-25-1530-ab12cd34`. Its name holds the date and the ID of the backup. If a restore is interrupted, the name starts with `Unfinished-` instead. Never use such a folder. Run the restore again.
 4. Eject `Second Copy`, connect it again and unlock it. Also connect the drive you back up. Then compare every file:
 
    ```sh
@@ -278,7 +280,7 @@ A backup counts only once you have restored it. Until the end of this step, don'
 
 5. Wait for `OFFLINE COPY VERIFIED`. It means that every file is the same as on your drive, that the copy is on a different physical drive and that both drives are encrypted. The folder now has a name that starts with `Verified-`.
    - Copy the line below that message into your paper record. After a loss, it tells you which folder to use.
-   - Save the value after `Contents SHA-256` where you save your inventory values. It proves later that nothing in this folder has changed.
+   - Save the value after `Contents SHA-256` where you save your inventory values, next to the folder's name. If a later comparison shows the same value, the names, contents and tags of all files in this folder are what they are today. It says nothing about dates.
    - If it says `DIFFERENT`, see [The copy is different](RECOVERY.md#the-copy-is-different). If it stops before comparing, see [Not an offline copy](RECOVERY.md#not-an-offline-copy).
    - Then open some files of every kind in the folder on your own drive, and a photo library if you have one. Don't open those on `Second Copy`: some apps change a file when they open it.
 6. If your own drive was already encrypted before you started, give it the new password now. In Disk Utility, click its name and choose **File > Change Password**. Enter the old password, then **Drive** from Sheet 1, exactly as written. Eject the drive, connect it again and unlock it from paper. If that fails, your files are safe on `Second Copy` and at Hetzner.
@@ -310,7 +312,7 @@ A backup counts only once you have restored it. Until the end of this step, don'
    - Keep the two copies of each sheet in two different buildings.
    - Keep Sheet 1 and Sheet 2 apart.
    - **Never keep Sheet 1 with a drive.** It unlocks the drives, so whoever finds both can read your files.
-   - Add a printout of [RECOVERY.md](RECOVERY.md) to each copy of Sheet 2.
+   - Add a printout of [RECOVERY.md](RECOVERY.md) and of this page to each copy of Sheet 2.
 10. If you moved your files to a new drive in step 4, the old drive still holds them. Unless it was encrypted, anyone who finds it can read them. Lock it away as an extra copy. Erasing it later doesn't reliably remove every trace, so never sell it or give it away.
 
 You are done.
@@ -343,7 +345,7 @@ The older copies stay. Never delete one to make space for a new one.
 
 ### Update the tools
 
-Before a macOS upgrade, read the note at the start of [step 4](#step-4-encrypt-your-drives). Then update restic and rclone. Run these one at a time. Both programs verify the publisher's signature before they replace themselves.
+Before a macOS upgrade, read the note at the start of [step 4](#step-4-encrypt-your-drives). Then update restic and rclone. Run these one at a time. Both programs verify the publisher's signature before they replace themselves. The folder on `Second Copy` keeps the versions that the installer lists, and they can open this backup too.
 
 ```sh
 sudo /Library/RRBackup/tools/restic self-update
@@ -357,7 +359,7 @@ sudo /Library/RRBackup/tools/rclone selfupdate
 rrbackup list
 ```
 
-To update rrbackup itself, repeat [step 2](#step-2-install-rrbackup) with a new download and the SHA-256 of the new version. Then repeat point 8 of [step 8](#step-8-prove-that-you-can-restore). The new version gets a folder of its own on `Second Copy`, and its SHA-256 goes below the old one on both copies of Sheet 2. Keep the old folder and the old value until the new folder has passed that check. Only then cross out the old value and delete the old folder, which is named `backup-main` if an earlier version of this guide made it. Your records and your backup stay as they are. Don't run `rrbackup start` again.
+To update rrbackup itself, repeat [step 2](#step-2-install-rrbackup) with a new download and the SHA-256 of the new version. Then repeat point 8 of [step 8](#step-8-prove-that-you-can-restore). The new version gets a folder of its own on `Second Copy`, and its SHA-256 goes below the old one on both copies of Sheet 2. Keep the old folder and the old value until the new folder has passed that check. Only then cross out the old value and delete the old folder, which is named `backup-main` if an earlier version of this guide made it. Your records, your backup and your offline copies stay as they are. Don't run `rrbackup start` again. If a later `rrbackup compare --offline` has no record of a copy that an earlier version made, keep that copy and [renew the offline copy](#renew-the-offline-copy).
 
 ### What is not backed up
 

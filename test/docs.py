@@ -1,4 +1,5 @@
 """Check the guides against the program. With --write, first update the SHA-256 values in install.sh."""
+import ast
 import hashlib
 from pathlib import Path
 import re
@@ -17,7 +18,7 @@ DIFFERENT = {
     "README.md": {"How your files are protected", "Step 3. Make the passwords", "Step 5. Set up the online storage",
                   "Step 6. Connect and test", "Step 7. Make the first backup", "Step 8. Prove that you can restore",
                   "Step 9. Keep it working", "Renew the offline copy"},
-    "RECOVERY.md": {"If the online backup is gone", "Lock someone out", "A sheet or your phone is lost", "Start a new backup",
+    "RECOVERY.md": {"Replace the drive", "Damaged backup", "If the online backup is gone", "Lock someone out", "Start a new backup",
                     "The online storage is getting full", "No answer", "Login refused", "Other files are in the way",
                     "Server identity", "SSH keys", "Restore without rrbackup"},
 }
@@ -202,11 +203,16 @@ def check_installer_step(pages):
 # Everything that can get lost, or known to someone else, with the section that must say what to do and the words for it.
 LOSSES = {
     "Access is known": ("Lock someone out", "**Access** password"), "Crypt, Salt or Restic is known": ("Lock someone out", "**Crypt, Salt or Restic:**"),
-    "Drive or Copy is known": ("Lock someone out", "**Drive or Copy:**"),
+    "Drive or Copy is known": ("Lock someone out", "**Drive or Copy,**"),
     "the FileVault key is known": ("Lock someone out", "fdesetup changerecovery -personal"),
     "the account's password is known": ("Lock someone out", "hange the password"),
-    "the second factor is known": ("Lock someone out", "If Sheet 2 was stolen or lost,"),
-    "someone has an SSH key": ("Lock someone out", "`NO SSH KEYS`"), "the Mac was stolen unlocked": ("Lock someone out", "while it was unlocked"),
+    "the second factor is known": ("Lock someone out", "If the phone or Sheet 2 was stolen or lost,"),
+    "someone has an SSH key": ("Lock someone out", "`NO SSH KEYS`"), "a lost phone or Mac held passwords": ("Lock someone out", "**Passwords that were saved on a lost phone or Mac,**"),
+    "a password from Sheet 1 went to the wrong place": ("Lock someone out", "**A password from Sheet 1 that you typed"),
+    "a drive is unlocked but its password is lost": ("Save an unlocked drive", "**Leave this drive exactly as it is.**"),
+    "the Mac may hold malware": ("The Mac may not be safe", "don't erase it"),
+    "Second Copy is lost": ("Replace Second Copy or Records", "**`Second Copy`:**"),
+    "Records is lost": ("Replace Second Copy or Records", "**`Records`:**"),
     "one copy of a sheet is lost": ("A sheet or your phone is lost", "**One copy of Sheet 1 or Sheet 2:**"),
     "Sheet 1 is lost": ("A sheet or your phone is lost", "**Both copies of Sheet 1:**"),
     "Sheet 2 is lost": ("A sheet or your phone is lost", "**Both copies of Sheet 2:**"),
@@ -216,7 +222,7 @@ LOSSES = {
     "the saved inventory is lost": ("Inventory does not match", "If you have no saved inventory"),
     "the paper record is lost": ("Use a new Mac", "If your record is lost too"), "the Mac is lost": ("Use a new Mac", "`rrbackup-…`"),
     "the new Mac has another FileVault key": ("Use a new Mac", "new Mac's FileVault recovery key"),
-    "the drive is lost": ("Replace the drive", "`REPLACED`"), "the online backup is gone": ("If the online backup is gone", "[Restore from Second Copy]"),
+    "the drive is lost": ("Replace the drive", "`REPLACED`"), "the online backup is gone": ("If the online backup is gone", "(#start-a-new-backup)"),
     "only Second Copy is left": ("Restore from Second Copy", "`Contents SHA-256`"),
     "GitHub is gone": ("Use a new Mac", "from `Second Copy`"), "rrbackup is gone": ("Restore without rrbackup", "even if this repository no longer exists"),
     "the server has a new key": ("Server identity", "`New server identity`"), "the clock is wrong": ("Wrong date", "Date & Time"),
@@ -233,8 +239,31 @@ def check_losses(pages):
             assert f"(#{anchor(title)})" in text["Get your files back from " + provider.name] or title == "Restore without rrbackup", title
 
 
+def check_tests():
+    """A test that nobody runs finds nothing. So the workflow or another test uses every test file, and every function in it is used."""
+    folder = Path(__file__).resolve().parent
+    code = {path.name: path.read_text() for path in sorted(folder.glob("*.py"))}
+    workflow = (ROOT / ".github/workflows/test.yml").read_text()
+    for name, text in code.items():
+        helper = "__main__" not in text and any(f"import {name[:-3]}" in other or f"from {name[:-3]} " in other or f'"{name}"' in other
+                     for place, other in code.items() if place not in (name, "docs.py"))
+        assert helper or f"/usr/bin/python3 test/{name}" in workflow, f"Nothing runs test/{name}"
+        tree = ast.parse(text)
+        used = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+        for other in code.values():
+            found = ast.parse(other)
+            used |= {node.attr for node in ast.walk(found) if isinstance(node, ast.Attribute)}
+            used |= {item.name for node in ast.walk(found) if isinstance(node, ast.ImportFrom) for item in node.names}
+        functions = [node.name for node in tree.body if isinstance(node, ast.FunctionDef)]
+        assert len(functions) == len(set(functions)), f"test/{name} has two functions with the same name"
+        used |= {node.name for node in tree.body if isinstance(node, ast.FunctionDef) and node.decorator_list}
+        assert set(functions) <= used, f"test/{name}: nothing uses {sorted(set(functions) - used)}"
+    assert "continue-on-error" not in workflow, "The workflow ignores failures"
+
+
 def main():
     check_sums()
+    check_tests()
     pages = {str(path.relative_to(ROOT)): path.read_text() for path in sorted(ROOT.rglob("*.md"))}
     assert len(pages) == 6, sorted(pages)
     check_folder(pages)
