@@ -385,6 +385,23 @@ def every_assurance():
     return f"{len(ASSURANCES)} assurances, each with the test that would show if one weren't true"
 
 
+# Words in capital letters that are no result: what the person types, or the start of a warning or an error.
+OTHER_CAPITALS = {"ANYWAY", "DISABLE", "MATCHES", "REPLACED", "THIS MAC", "WARNING", "REMINDER", "DANGER", "DAMAGED", "RECOVERY", "STORAGE", "SECRET"}
+
+
+def every_result():
+    """SECURITY.md says what each result means and what it doesn't. A new one needs a line there."""
+    text = (Path(__file__).resolve().parents[1] / "SECURITY.md").read_text().partition("## What each result means")[2].partition("\n## ")[0]
+    listed = {name for row in re.findall(r"(?m)^\| (`.*?) \|", text) for name in re.findall("`([A-Z ,]+)`", row)}
+    installer = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+    known = {word for word in re.findall(r"(?m)^\s*(?:echo|print|printf) \W*?(?:\\n)*([A-Z]{6,}(?: [A-Z]{2,})*)", installer)}
+    for node in ast.walk(TREE):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and not re.search(r"RCLONE_|RESTIC_|\\n?\[", node.value):
+            known |= {word for word in re.findall(r"(?<![\w/~.-])[A-Z]{2,}(?:,? [A-Z]{2,})*(?![\w-])", node.value) if word in listed or len(word) > 5 and word not in OTHER_CAPITALS}
+    assert known == listed, f"Not in the table of SECURITY.md: {known - listed}. No longer said: {listed - known}"
+    return f"{len(listed)} results, each with what it doesn't mean"
+
+
 def named_tests(named):
     """Every test that is named for something exists and runs."""
     here = Path(__file__).resolve().parent
@@ -417,18 +434,23 @@ CLAIMS = {
     "It proves that no backup was removed or added since you saved it": "scenarios.changed_inventory",
     "It also fails if the program gives an assurance": "matrix.every_assurance",
     "it checks that nothing was changed": "refusals.case",
-    "Whether every file could be read is stored with each backup": "scenarios.unread",
+    "After each backup, rrbackup looks at the whole drive again": "meanwhile.backed_up", "or if anything changed meanwhile, it says so": "scenarios.changing",
     "Typing from paper proves that your handwriting works": "matrix.every_password",
     "proves later that nobody changed the list": "scenarios.changed_inventory",
     "A saved copy proves that no backup is missing": "scenarios.inventory_recovery",
     "This proves that you saved it correctly": "scenarios.inventory_recovery",
     "It proves that no backup is missing": "matrix.every_record",
     "Hetzner never deletes manual snapshots by itself": OUTSIDE + "Hetzner's documentation says so",
-    "It means that every file is the same as on your drive": "model.judge",
     "The comparison proves that the copy matches your drive": "model.judge",
     "the first time is enough": "guide.stories",
     "A restore always goes into a new folder": "model.act",
     "Nothing was changed": "refusals.case",
+    "It means that every file was the same as on your drive when they were compared": "meanwhile.verified",
+    "It means that the new drive had everything that was in this folder": "meanwhile.the_same",
+    "everything was stored as it was on the drive at the end of the backup": "meanwhile.backed_up",
+    "means that something was written, added, moved or deleted": "meanwhile.the_same",
+    "nobody can read them without Sheet 1": OUTSIDE + "the passwords of the backup are only there",
+    "It shows whether you could start again from nothing": OUTSIDE + "a person tries it",
     "It never changes existing files or the backup": "model.act",
     "`SAME` shows that nothing was forgotten": "model.judge",
     "Without a network, nobody can go on controlling this Mac": OUTSIDE + "the Mac has no network",
@@ -438,7 +460,6 @@ CLAIMS = {
     "these files came from the online backup without errors": "scenarios.damaged",
     "`Unfinished-` means that the restore was interrupted": "scenarios.interrupted",
     "The value you saved with it shows whether the folder is still the same": "scenarios.everything_lost",
-    "It means that the new drive has everything that is in this folder now": "scenarios.everything_lost",
     "it proves the names and contents, but not the tags": "mac.tags",
     "`NO DIFFERENCE` means that every file in this folder is on the new drive too": "by_hand.main",
     "proves that the list of online backups is exactly the one you saved": "scenarios.changed_inventory",
@@ -453,11 +474,9 @@ CLAIMS = {
     "survives the loss of the drive you back up": "refusals.drives",
     "Restoring one small folder is enough": "refusals.another_mac",
     "restoring one small folder is enough": "refusals.another_mac",
-    "every file could be read, the backup was stored, and a check with a sample": "model.judge",
     "`INCOMPLETE` means that some files could not be read": "scenarios.guide_commands",
     "nothing was restored": "scenarios.guide_commands",
     "That line only means that everything in this backup was restored": "scenarios.guide_commands",
-    "Check that nobody can log in without your password": "scenarios.ssh_keys",
     "which is enough for both": OUTSIDE + "HostBrr's offer says so",
     "all data that is online now was intact when it was read": "scenarios.older_records",
     "If it reaches `DATA CHECKED`, all data of your backups was intact": "refusals.checking",
@@ -480,7 +499,7 @@ def every_claim():
     return f"{len(CLAIMS)} things that the guides say something proves, each with its test"
 
 
-TESTS = (every_record, every_question, every_password, every_assurance, every_claim)
+TESTS = (every_record, every_question, every_password, every_assurance, every_result, every_claim)
 
 
 def main():

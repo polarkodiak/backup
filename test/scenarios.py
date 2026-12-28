@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import traceback
 from unittest.mock import patch
@@ -605,6 +606,34 @@ def unread(c):
           has=("complete was changed or deleted", "backups are missing or were changed", "FILES MAY BE MISSING", "marked NOT CONFIRMED"))
 
 
+def changing(c):
+    """Another program goes on writing. Neither a backup nor a comparison may count then, and afterwards both do."""
+    c.start()
+    log, stop = c.source / "Trips/log.txt", threading.Event()
+
+    def write():
+        while not stop.wait(.05):
+            with open(log, "a") as file:
+                file.write("one more line\n")
+    writer = threading.Thread(target=write)
+    writer.start()
+    try:
+        c.backup(status=3, has=("INCOMPLETE", f"{log}: changed while the backup ran", "Files could not be read"), lacks="BACKUP COMPLETE")
+        assert str(log) in (c.home / ".rrbackup/unread.txt").read_text()
+    finally:
+        stop.set()
+        writer.join()
+    c.backup(has="BACKUP COMPLETE")
+    seen = c.run("restore", *c.secrets(), NEWEST, ALL, ("own disk: ", c.spare.name), has="RESTORE COMPLETE")
+    places = ("the originals: ", c.source.name), ("the copy: ", f"{c.spare.name}/{c.restored(seen).name}")
+    for act in (lambda: log.write_text("changed"), lambda: (c.restored(seen) / "new").write_text("added"), lambda: (c.source / "Trips").rename(c.source / "Trips 2")):
+        terminal = c.begin("compare", *places)
+        terminal.expect("until the end.")
+        act()
+        seen_now = c.finish(terminal)
+        assert terminal.status and ("CHANGED DURING THE COMPARISON" in seen_now or "DIFFERENT" in seen_now) and "SAME. " not in seen_now, seen_now
+
+
 def ssh_keys(c):
     """Someone who had the password has added SSH keys. They are reported and switched off."""
     steps, places = (*c.login, ("Access password: ", c.pw["Access"])), [""]
@@ -677,7 +706,7 @@ def comparing(c):
 
     def result(**expected):
         return c.run("compare", ("the originals: ", c.source.name), ("the copy: ", target), **expected)
-    result(has=("SAME. All 7 files", "Permissions and creation dates were not compared"), lacks="DIFFERENT")
+    result(has=("SAME. All 7 files", "Nothing in either place changed while they were compared", "Permissions, creation dates, hard links"), lacks="DIFFERENT")
     # The same folders can be given as full paths.
     c.run("compare", ("the originals: ", str(c.source) + "/"), ("the copy: ", str(copy)), has="SAME. ")
     first = copy / "Trips/Day One.txt"
@@ -1225,6 +1254,106 @@ def damaged_records(c):
     c.run("backup", status=1, has="this Mac reported a problem")
 
 
+def guide_shell(case):
+    """A shell for the commands that RECOVERY.md prints for a restore without rrbackup, and those commands. Only the server and
+    the places are changed."""
+    everything = docs.blocks((Path(__file__).resolve().parents[1] / case.provider.name.lower() / "RECOVERY.md").read_text())
+    clean, = [body for _, body in everything if body.startswith("env -i")]
+    make = [body for _, body in everything if "new_password" in body]
+    manual = [body for language, body in everything if language == "zsh" and "New drive: " not in body and body not in make]
+    assert len(manual) == 4 and len(make) == 1 + case.hetzner
+    settings = dict(case.env(), RCLONE_CONFIG_STORAGE_TYPE="local", RESTIC_REPOSITORY="elsewhere", RESTIC_PASSWORD="wrong")
+    zsh = Terminal([shutil.which("zsh"), "-f", "-i"], settings)
+
+    def paste(body, *replies, result, server=case.server):
+        for old, new in (("/Library/RRBackup/tools", TOOLS), (case.provider.host("$LOGIN"), "127.0.0.1"),
+                         (f"PORT={case.provider.port}", f"PORT={server.port}"), ("/Volumes/", str(case.spare.parent) + "/")):
+            body = body.replace(old, str(new))
+        return zsh.paste(body, *replies, result=result)
+    paste(clean, result="% ")
+    if not MAC:
+        # What macOS says about a drive. The ID can change while files are restored.
+        paste('diskutil() { print -r -- "$3"; }', result="% ")
+        paste('plutil() { local p; [[ "$6" == - ]] || { sed -n "s/.*\\"$2\\": \\"\\([^\\"]*\\).*/\\1/p" "$6"; return; }; '
+              'read -r p; [[ -d "$p" ]] || return 1; case $2 in MountPoint) print -r -- "$p";; Internal) print false;; '
+              'FilesystemType) print apfs;; FileVault) print $ENCRYPTED;; '
+              'VolumeUUID) if [[ -n "$SWAPPED" && -n "$(print -r -- "$p"/Unfinished-*(N))" ]]; then print ${(l:36::0:):-}; '
+              'else cat "${p:h}/.${p:t}"; fi;; esac; }', result="% ")
+        paste("ENCRYPTED=true", result="% ")
+    return zsh, paste, manual, make
+
+
+def safe_login(c):
+    """Someone has got the login, and rrbackup can't be installed. The recovery page's own commands make new passwords that only
+    the right person knows, and restore the files with them. The old passwords are of no use at any point."""
+    c.start()
+    c.backup()
+    c.forget_mac()
+    # The files are also in one of Hetzner's snapshots.
+    snapshot = c.store / "home/.zfs/snapshot/2026-12-24T03-00-00"
+    if c.hetzner:
+        shutil.copytree(c.folder, snapshot / b.FOLDER)
+    zsh, paste, manual, make = guide_shell(c)
+    word = r"[A-Z][a-z]+1(?:-[0-9a-z]{4}){14}"
+    fresh = {}
+    for name, body in zip(("Main", "Access") if c.hetzner else ("Access",), make):
+        before = len(zsh.seen)
+        paste(body, result="erase it from the screen.")
+        good = re.findall(word, zsh.seen[before:])[-1]
+        assert b.understood(name, good) == good != c.pw[name], good
+        zsh.send(b"\n")
+        zsh.answer("from the first copy: ", good)
+        zsh.answer("from the other copy: ", good[:-1] + ("0" if good[-1] != "0" else "1"))
+        zsh.answer("see the password again.", "")
+        zsh.answer("erase it from the screen.", "")
+        zsh.answer("from the first copy: ", good)
+        zsh.answer("from the other copy: ", good)
+        zsh.expect("Both copies are right.")
+        zsh.expect("% ")
+        for part in re.split(r"\x1b\[\?1049h", zsh.seen[before:])[1:]:  # It is only on the screen that is erased.
+            assert good not in part.partition("\x1b[?1049l")[2], "A password stays visible"
+        assert len(set(re.findall(word, zsh.seen[before:]))) == 1
+        fresh[name] = good
+    # They are set in the provider's control panel. At Hetzner, only the main login is turned on.
+    c.server.down()
+    role, user, root = ("Main", MAIN, c.store) if c.hetzner else ("Access", c.user, c.root)
+    server = Server(c.work, user, fresh[role], root)
+    c.others.append(server)
+
+    def ready(password, result, *more, ssh="nothing"):
+        paste(manual[0], ("Username: " if c.hetzner else "username: ", user), ("server identity: ", server.pin), result="verified: yes", server=server)
+        steps = [(f"{role} password: ", password), *((f"{name} password: ", c.pw[name]) for name in ("Crypt", "Salt"))]
+        paste(manual[1], *steps, (f"for SSH keys: {ssh}", None), *more, result=result, server=server)
+        zsh.expect("% ")
+    whole = [("backup as it is now: ", "")] if c.hetzner else []
+    ready(c.pw[role], "Passwords ready: yes", *whole, ssh="can't be read")  # The old one doesn't work any more.
+    (c.root if not c.hetzner else c.store).joinpath(".ssh").mkdir()
+    ready(fresh[role], "Passwords ready: yes", *whole)
+    (c.root if not c.hetzner else c.store).joinpath(".ssh/authorized_keys").write_text("ssh-ed25519 AAAA someone")
+    c.settle()
+    ready(fresh[role], "Passwords ready: yes", *whole, ssh="authorized_keys")
+
+    def restored():
+        restic, before = ("password for repository: ", c.pw["Restic"]), len(zsh.seen)
+        paste(manual[2], restic, result="  complete\r\n")
+        chosen, = re.findall(r"  ([0-9a-f]{64})  /.*  complete", zsh.seen[before:])
+        paste(manual[3], ("Backup ID: ", chosen), ("Drive to restore to: ", c.spare.name), ("type RESTORE: ", "RESTORE"), restic, result="Restored and verified: yes")
+        zsh.expect("marked: complete")
+        zsh.expect("% ")
+        found, = c.spare.glob("Restored-*")
+        same(c.source, found)
+        shutil.rmtree(found)
+    restored()
+    if c.hetzner:  # Now everything but the snapshot is gone.
+        shutil.rmtree(c.folder / "backup")
+        c.settle()
+        ready(fresh[role], "Passwords ready: yes", ("2026-12-24T03-00-00/", None), ("backup as it is now: ", snapshot.name), ssh="authorized_keys")
+        restored()
+    paste("exit", result="% ")
+    zsh.send(b"exit\n")
+    zsh.finish()
+
+
 def guide_commands(c):
     """Run the commands that RECOVERY.md prints for a restore without rrbackup, changing only the server and places."""
     c.start()
@@ -1239,33 +1368,12 @@ def guide_commands(c):
                 box.confirm(others[-1], note)
     *others, capital = others
     c.settle()
-    everything = docs.blocks((Path(__file__).resolve().parents[1] / c.provider.name.lower() / "RECOVERY.md").read_text())
-    clean, = [body for _, body in everything if body.startswith("env -i")]
-    manual = [body for language, body in everything if language == "zsh" and "New drive: " not in body]
-    assert len(manual) == 4
-    target, records = str(c.spare.parent) + "/", c.records
+    records = c.records
     c.forget_mac()
-    settings = dict(c.env(), RCLONE_CONFIG_STORAGE_TYPE="local", RESTIC_REPOSITORY="elsewhere", RESTIC_PASSWORD="wrong")
-    zsh = Terminal([shutil.which("zsh"), "-f", "-i"], settings)
-
-    def paste(body, *replies, result):
-        for old, new in (("/Library/RRBackup/tools", TOOLS), (c.provider.host("$LOGIN"), "127.0.0.1"),
-                         (f"PORT={c.provider.port}", f"PORT={c.server.port}"), ("/Volumes/", target)):
-            body = body.replace(old, str(new))
-        return zsh.paste(body, *replies, result=result)
-    paste(clean, result="% ")
-    if not MAC:
-        # What macOS says about a drive. The ID can change while files are restored.
-        paste('diskutil() { print -r -- "$3"; }', result="% ")
-        paste('plutil() { local p; [[ "$6" == - ]] || { sed -n "s/.*\\"$2\\": \\"\\([^\\"]*\\).*/\\1/p" "$6"; return; }; '
-              'read -r p; [[ -d "$p" ]] || return 1; case $2 in MountPoint) print -r -- "$p";; Internal) print false;; '
-              'FilesystemType) print apfs;; FileVault) print $ENCRYPTED;; '
-              'VolumeUUID) if [[ -n "$SWAPPED" && -n "$(print -r -- "$p"/Unfinished-*(N))" ]]; then print ${(l:36::0:):-}; '
-              'else cat "${p:h}/.${p:t}"; fi;; esac; }', result="% ")
-        paste("ENCRYPTED=true", result="% ")
+    zsh, paste, manual, _ = guide_shell(c)
     # The server is not the one the page expects. Then none of the later blocks does anything.
-    new = "server identity: "
-    paste(manual[0], ("username: ", c.user), (new, ""), result="verified: NO, stop here")
+    new, name = "server identity: ", "Username: " if c.hetzner else "username: "
+    paste(manual[0], (name, c.user), (new, ""), result="verified: NO, stop here")
     before = len(zsh.seen)
     paste(manual[1], result="% ")
     paste(manual[2], result="% ")
@@ -1277,9 +1385,9 @@ def guide_commands(c):
     assert not list(c.spare.glob("*-*"))
     # The provider has changed its key. Only the exact new value is accepted.
     for wrong in ("yes", "SHA256:", c.provider.pin, c.server.pin[:-1]):
-        paste(manual[0], ("username: ", c.user), (new, wrong), result="verified: NO, stop here")
-    paste(manual[0], ("username: ", c.user), (new, c.server.pin), result="verified: yes")
-    paste(manual[0].replace(c.provider.pin, c.server.pin), ("username: ", c.user), (new, ""), result="verified: yes")
+        paste(manual[0], (name, c.user), (new, wrong), result="verified: NO, stop here")
+    paste(manual[0], (name, c.user), (new, c.server.pin), result="verified: yes")
+    paste(manual[0].replace(c.provider.pin, c.server.pin), (name, c.user), (new, ""), result="verified: yes")
     # Every other password, and every form that isn't exact, is refused at each prompt before anything is sent.
     steps, before = [], len(zsh.seen)
     for wanted in ("Access", "Crypt", "Salt"):
@@ -1563,10 +1671,10 @@ class MacVolumes:
 
 # The slowest come first, so they overlap with the rest.
 SCENARIOS = (stored_files, interrupted, setup_interrupted, comparing, changed_inventory, inventory_recovery, unread, second_mac,
-             sample_interrupted, interrupted_check, routine, ssh_keys, new_mac, wrong_passwords, attacked, finding,
+             sample_interrupted, interrupted_check, routine, changing, ssh_keys, new_mac, wrong_passwords, attacked, finding,
              damaged, old_records, restore_choices, capitals, lost_mac, drive_replaced, damaged_records,
              typed_from_paper, wrong_answers, protected, guide_commands, few_connections, occupied, earlier_version,
-             cut_off, rewritten, rehearsal, own_names, dates, forgotten_evidence, older_records, everything_lost)
+             cut_off, rewritten, rehearsal, own_names, safe_login, dates, forgotten_evidence, older_records, everything_lost)
 ONLY = {stored_files: HETZNER, few_connections: HOSTBRR, earlier_version: HETZNER, rehearsal: HETZNER}
 
 

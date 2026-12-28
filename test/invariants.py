@@ -13,6 +13,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -284,6 +285,17 @@ class Comparison(unittest.TestCase):
             self.assertEqual({Path(path).name for path in after.recent}, {"a", "link", "pipe"})
             self.assertEqual([path.name for path in after.left_out], [".Trashes"])
             self.assertEqual(b.picture(folder, True, time.time() + 1).recent, [])
+            # A date in the future is no change when that moment comes. But any other date that is new is one.
+            (folder / "ahead").write_text("1")
+            began, soon = time.time(), int(time.time()) + 3600
+            os.utime(folder / "ahead", (soon, soon))
+            before = b.picture(folder, True)
+            with patch.object(b, "time", SimpleNamespace(time=lambda: soon + 60)):
+                self.assertEqual(b.picture(folder, True, began, before).folders, before.folders)
+                self.assertNotIn(str(folder / "ahead"), [path for path in b.picture(folder, True, soon - 60, before).recent])
+                self.assertIn(str(folder / "ahead"), b.picture(folder, True, soon - 60).recent)
+                os.utime(folder / "ahead", (soon + 1, soon + 1))
+                self.assertIn(str(folder / "ahead"), b.picture(folder, True, soon - 60, before).recent)
 
     def test_dates_of_restic(self):
         """Every way in which restic writes a date means the same moment as on the drive."""

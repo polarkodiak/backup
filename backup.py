@@ -68,7 +68,8 @@ DAMAGE = "failed to authenticate decrypted block|not an encrypted file|too short
 CHANGED_TARGET = "The drive to restore to changed. Run this again."
 NOT_CURRENT = ("That is not the SHA-256 of this Mac's inventory. Nothing was changed.\n"
                "See 'Inventory does not match' in RECOVERY.md.")
-NO_ANSWER = "macOS doesn't say everything that rrbackup has to know about the connected drives. Restart this Mac and try again."
+UNSAID = "Run the command again. If that doesn't help, see 'When something goes wrong' in RECOVERY.md."
+NO_ANSWER = "macOS doesn't say everything that rrbackup has to know about the connected drives.\n" + UNSAID
 NOT_OFFLINE = "See 'Not an offline copy' in RECOVERY.md."
 NO_DEVICE = "macOS doesn't say which device holds this drive. " + NOT_OFFLINE
 # The names that macOS has for the ways to connect a real drive. It has others for a disk image or a virtual disk.
@@ -477,7 +478,7 @@ def inspect_volume(path):
 def case_sensitive(path):
     """Whether this disk can hold two names that differ only in capitals. 11 is macOS's _PC_CASE_SENSITIVE."""
     answer = os.pathconf(path, 11) if sys.platform == "darwin" else 0
-    require(answer in (0, 1), f"macOS doesn't say whether {shown(path.name)} tells capital letters apart. Connect it again and try once more.")
+    require(answer in (0, 1), f"macOS doesn't say whether {shown(path.name)} tells capital letters apart. " + UNSAID)
     return answer == 1
 
 
@@ -645,8 +646,14 @@ class Box:
         self.repository = None
 
     def listing(self, place, *options):
-        return json.loads(run([tool("rclone"), "lsjson", place, "--retries", "1", "--low-level-retries",
-                               "3", *options], self.env))
+        found = json.loads(run([tool("rclone"), "lsjson", place, "--retries", "1", "--low-level-retries",
+                                "3", *options], self.env))
+        # An entry without a name or a kind could be just the one that matters, such as a folder with SSH keys.
+        require(isinstance(found, list) and all(
+            isinstance(item, dict) and isinstance(item.get("IsDir"), bool)
+            and all(isinstance(item.get(key), str) and item[key] for key in ("Name", "Path")) for item in found),
+            "The list of files in the online storage isn't clear. " + UNSAID)
+        return found
 
     def command(self, *args):
         limit = ["-o", f"rclone.connections={self.provider.connections}"] if self.provider.connections else []
@@ -1330,8 +1337,8 @@ def report_unread(unread):
     path = ROOT / "unread.txt"
     write_private(path, "".join(f"{shown(item)}\t{shown(reason)}\n" for item, reason in unread.items()).encode())
     print("\nThese items could not be read from the drive, or changed while the backup ran:")
-    for item in list(unread)[:20]:
-        print(" ", shown(item))
+    for item, reason in list(unread.items())[:20]:
+        print(f"  {shown(item)}: {shown(reason)}")
     if len(unread) > 20:
         print(f"  and {len(unread) - 20:,} more. The full list is in {path}")
 
@@ -1865,10 +1872,14 @@ def companion(path):
     return end == length and len({kind for kind, _, _ in parts}) == count
 
 
-def picture(folder, top, since=None):
+def picture(folder, top, since=None, before=None):
     """What shows later whether anything in here changed: for each folder in it, one value for the names, sizes and dates of
-    all that it holds. Also what a comparison leaves out, and which files changed after the moment since."""
-    seen, waiting = SimpleNamespace(folders={}, left_out=[], recent=[]), [(folder, top)]
+    all that it holds. Also what a comparison leaves out, and which files changed after the moment since.
+
+    A camera with a wrong time zone gives its files dates in the future. While a comparison runs, that moment can come.
+    So dates that were ahead in the picture before don't count as new."""
+    seen, waiting = SimpleNamespace(folders={}, left_out=[], recent=[], ahead=set()), [(folder, top)]
+    known = before.ahead if before else ()
     while waiting:
         place, first = waiting.pop()
         items = []
@@ -1889,7 +1900,9 @@ def picture(folder, top, since=None):
                     items.append([path.name, sorted((name, digest(tag)) for name, tag in attributes(path).items())])
                     continue
                 items.append([path.name, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns])
-                if since is not None and any(since <= date / 1e9 <= time.time() + 2 for date in (info.st_mtime_ns, info.st_ctime_ns)):
+                dates, now = {info.st_mtime_ns, info.st_ctime_ns}, time.time()
+                seen.ahead.update((str(path), date) for date in dates if date / 1e9 > now + 4)
+                if since is not None and any(since <= date / 1e9 <= now + 2 and (str(path), date) not in known for date in dates):
                     seen.recent.append(str(path))
             except OSError as error:
                 items.append([path.name, error.strerror])
@@ -2037,7 +2050,7 @@ def compare_open(one, two, handles, volumes, made):
     """Compare two folders that are open. volumes and made, the name of the restored folder, are only for an offline copy."""
     drive = volume_of(one)
     kind = describe_volume(drive).get("FilesystemType")
-    require(kind, f"macOS doesn't say which format {shown(drive.name)} has. Connect it again and try once more.")
+    require(kind, f"macOS doesn't say which format {shown(drive.name)} has. " + UNSAID)
     stay_awake()
     # Some formats store dates only to two seconds. After this pause, every later change gets a later date.
     began = time.time()
@@ -2061,7 +2074,7 @@ def compare_open(one, two, handles, volumes, made):
         if len(found) <= 50:
             print("\r\033[K" + found[-1], flush=True)
     print("\r\033[K", end="")
-    after = [picture(path, top, began) for path in (one, two)]
+    after = [picture(path, top, began, old) for path, old in zip((one, two), before)]
     changed = sorted({path for old, new in zip(before, after) for path in {**old.folders, **new.folders}
                       if old.folders.get(path) != new.folders.get(path)} | {path for new in after for path in new.recent})
     for path, handle in zip((one, two), handles):
@@ -2083,7 +2096,7 @@ def compare_open(one, two, handles, volumes, made):
     report_left_out([path for new in after for path in new.left_out], done)
     print(f"SAME. All {done['files']:,} files ({size(done['bytes'])}) have the same names, contents and tags, and the same modification\n"
           "dates to within two seconds. Nothing in either place changed while they were compared.\n"
-          "Permissions, creation dates and the dates of folders and links were not compared.")
+          "Permissions, creation dates, hard links and the dates of folders and links were not compared.")
     if made:
         # From now on its name says that this folder was once the same as the whole drive.
         if not two.name.startswith("Verified-"):

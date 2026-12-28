@@ -10,6 +10,7 @@ import copy
 import datetime
 import fnmatch
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -68,6 +69,11 @@ def tree(path, managed=True):
             found[str(item.relative_to(path))] = ("link", os.readlink(item)) if item.is_symlink() else \
                 ("dir", "") if item.is_dir() else ("fifo", "") if item.is_fifo() else ("file", item.read_bytes().decode("latin-1"), item.stat().st_mtime_ns)
     return found
+
+
+def alike(one, two):
+    """The same names and contents, and the same dates to within two seconds, which is what a comparison promises."""
+    return set(one) == set(two) and all(one[name][:2] == two[name][:2] and abs((*one[name], 0)[2] - (*two[name], 0)[2]) <= 2 * 10 ** 9 for name in one)
 
 
 def date(moment):
@@ -166,6 +172,7 @@ class World:
         self.steps, self.stop_at, self.answers = 0, None, {}
         self.offered, self.tampered, self.failing, self.careful, self.declined = None, False, False, True, False
         self.snapshots = {}  # What Hetzner's own read-only snapshots hold.
+        self.vanished, self.meddled = set(), False  # What was deleted during this run, and whether anything on the drive changed.
         self.meanwhile, self.asked = {}, {}  # What happens right after a program, or while the person reads a question.
         self.read, self.whole = set(), set()  # The parts that this command has downloaded. The folders with a finished restore of everything.
         self.questions, self.slip = [], None  # Every question of this command. The number of the one that gets a wrong answer, and that answer.
@@ -266,7 +273,7 @@ class World:
                 return 1 if found else 3, b"", b"no"
             return 0, json.dumps([dict(Name=name, Path=name, IsDir=False) for name in found]).encode(), b""
         if place.endswith(b.BOX_SNAPSHOTS):
-            return (0, json.dumps([dict(Name=name) for name in self.snapshots]).encode(), b"") if self.snapshots else (3, b"", b"no")
+            return (0, json.dumps([dict(Name=name, Path=name, IsDir=True) for name in self.snapshots]).encode(), b"") if self.snapshots else (3, b"", b"no")
         if "-R" in args:
             return 0, json.dumps([dict(Path=name, Name=name.split("/")[-1], IsDir=False) for name in self.online.names]).encode(), b""
         top = [dict(Name=".ssh", Path=".ssh", IsDir=True)] * ("" in ssh and place == "storage:")
@@ -544,13 +551,14 @@ def judge(world, mac, text, output, before, facts, online, there, chosen=None, w
         copied = world.spare / name
         truth(copied.stat().st_ino in world.whole, f"{name} is called an offline copy, but it isn't from a finished restore of everything")
         truth(mac.state()["uuid"] == world.uuid("Photos"), "An offline copy of a drive that isn't the one in the records")
-        truth(tree(copied, managed=False) == tree(world.source), "OFFLINE COPY VERIFIED, but the copy differs")
+        truth(alike(tree(copied, managed=False), tree(world.source)), "OFFLINE COPY VERIFIED, but the copy differs")
     if "The newest in it: " in output:
         truth(output.split("The newest in it: ")[1].splitlines()[0][-8:] == online.newest()[:8], "The newest backup in the inventory is another one")
     if "BACKUP COMPLETE" in output:
         sid = online.ever[-1]
         real = {str(world.source / name): item for name, item in tree(world.source).items()}
-        truth(online.rows[sid]["files"] == real, "BACKUP COMPLETE, but the backup differs from the drive: "
+        # What was deleted after it had been read may be in the backup too.
+        truth({path: item for path, item in online.rows[sid]["files"].items() if path in real or path not in world.vanished} == real, "BACKUP COMPLETE, but the backup differs from the drive: "
               + str(set(online.rows[sid]["files"]) ^ set(real)))
         truth(online.note(sid)[1] == 0, "BACKUP COMPLETE, but no note says so")
         truth(now == {sid: online.note(sid) for sid, row in online.rows.items() if "status" not in row["tags"]},
@@ -598,6 +606,7 @@ class Story:
 
     def act(self, mac, text, cut=None, **answers):
         w = self.w
+        w.vanished, w.meddled = set(), False
         online = w.snapshots[sorted(w.snapshots)[int(answers["snapshot"]) - 1]] if "snapshot" in answers else w.online
         w.had_keys = bool(w.online.ssh.get(""))
         before, there, all_of_it = mac.known(), online.there(), self.everything(mac)
@@ -620,7 +629,7 @@ class Story:
         # Only backups add anything online, and no command changes files that are there already. A verified copy gets a new name.
         old, new = all_of_it[2], self.everything(mac)[2]
         truth(w.online.rows == w.stored or text.split()[0] in ("backup", "start"), f"{text} changed the online backup")
-        truth("VERIFIED" in output or all(now.get(path) == item for was, now in zip(old, new) for path, item in was.items()), f"{text} changed existing files")
+        truth("VERIFIED" in output or all(now.get(path) == item for was, now in list(zip(old, new))[w.meddled:] for path, item in was.items()), f"{text} changed existing files")
         # Nothing that any record on this Mac knew may be forgotten. If it goes on with an inventory, that is also true for the others next to it.
         now = mac.facts(online.repository)
         forgotten = [fact for fact in (facts if "continues the backup" in output else own) if fact not in now and (fact[1] or fact[0] not in {sid for sid, *_ in now})]
@@ -652,6 +661,25 @@ class Story:
         else:
             path.write_text(name + str(self.r.random()))
         self.w.log.append(f"changed {name!r}")
+
+    def do_touch(self):
+        """Another date of a file, with the same contents and size."""
+        files = [path for path in sorted(self.w.source.rglob("*")) if path.is_file() and not path.is_symlink()]
+        if files:
+            path = self.r.choice(files)
+            os.utime(path, ns=(1, path.stat().st_mtime_ns + self.r.choice((1, -1, -10 ** 9, 10 ** 12))))
+            self.w.log.append(f"another date for {path.relative_to(self.w.source)}")
+
+    def do_busy(self):
+        """Something changes on the drive while the next backup runs, after restic has read it."""
+        change = self.r.choice((self.do_change, self.do_touch, self.do_nested, self.do_reserved))
+
+        def now():
+            before = tree(self.w.source)
+            change()
+            self.w.vanished, self.w.meddled = {str(self.w.source / name) for name in set(before) - set(tree(self.w.source))}, True
+        self.w.meanwhile["backup"] = now
+        self.w.log.append("something will change during the next backup")
 
     def do_backup(self, cut=None):
         mac = self.mac()
@@ -756,7 +784,7 @@ class Story:
             if mac.state()["uuid"] != self.w.uuid("Photos"):
                 truth("is not the drive in this Mac's records" in output and "SAME" not in output, "Compared with another drive")
                 return
-            same = tree(self.w.source) == tree(folder, managed=False)
+            same = alike(tree(self.w.source), tree(folder, managed=False))
             truth(("SAME." in output) == same and ("DIFFERENT" in output) != same, "The comparison is wrong")
             truth(folder.name.startswith("Verified-") == same, f"{folder.name} is not the right name")
 
@@ -998,6 +1026,7 @@ class Story:
         """In the end nobody interferes any more. If nothing was ever deleted, a careful person can always continue,
         and everything on the drive comes back."""
         self.w.careful = True
+        self.w.meanwhile.clear()
         self.w.online.damaged, self.w.unreadable, self.w.online.missing, self.w.online.lost = set(), set(), False, set()
         self.w.online.ssh.clear()
         self.w.online.rows.update(self.w.online.broken)
@@ -1035,7 +1064,7 @@ class Story:
         again = self.act(mac, "compare", one=f"Spare/{folder.name}", two="Photos")[0]
         truth(value in again and "SAME." in again, "The value of the contents isn't stable")
 
-    WEIGHTS = dict(change=5, backup=6, cut_backup=3, list=2, check=1, restore=2, find_and_restore=3, offline_copy=1, second_mac=1,
+    WEIGHTS = dict(change=5, touch=.7, busy=1.5, backup=6, cut_backup=3, list=2, check=1, restore=2, find_and_restore=3, offline_copy=1, second_mac=1,
                    delete=1.5, roll_back=.7, put_back=1.4, damage=.3, save_inventory=1, forget=.4, wrong_value=.7, new_mac_restores=1, false_copy=.5, snapshot=.6, rescue=.8,
                    ssh_key=.2, keys=.4, missing=.3, lose_file=.4, old_records=.6, older_fits=.7, **{"break": .5}, clock=.6, travel=.6, reserved=.3, nested=.3, unreadable=.4, replace=.3)
 
@@ -1069,18 +1098,24 @@ def one(seed, length=25, without=()):
     return None
 
 
+# These stories once went wrong, here or on a slow machine. They are always played first.
+FIXED = 45670066, 45670067, 45670249, 45670304, 45670313, 45670596, 45670610, 45670647
+
+
 def main():
     """model.py [seconds] [first seed] [what to leave out]..."""
-    seconds, seed, without = float((sys.argv[1:] or [20])[0]), int((sys.argv[2:] or [0])[0]), sys.argv[3:]
+    seconds, first, without = float((sys.argv[1:] or [20])[0]), int((sys.argv[2:] or [0])[0]), sys.argv[3:]
     end, kinds, count = time.monotonic() + seconds, {}, 0
-    while time.monotonic() < end:
+    for seed in itertools.chain(FIXED, itertools.count(first)):
+        if count >= len(FIXED) and time.monotonic() > end:
+            break
         found = one(seed, without=without)
         if found:
             kind = re.sub(r"[0-9a-f]{8}|\d+|'[^']*'", "#", found[0].split("\n")[0])[:110]
             if kind not in kinds or len(found[1]) < len(kinds[kind][2]):
                 kinds[kind] = [kinds.get(kind, [0])[0], seed, found[1], found[0]]
             kinds[kind][0] += 1
-        seed, count = seed + 1, count + 1
+        count += 1
     for kind, (times, example, log, problem) in sorted(kinds.items(), key=lambda item: -item[1][0]):
         print(f"\n{times}x {kind}\n   shortest example: seed {example}")
         if os.environ.get("SHOW"):

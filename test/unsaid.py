@@ -88,8 +88,16 @@ def answers(command):
     return found
 
 
+# Only this answer says it. If it is a lie that could just as well be true, nothing can show that. Anything else must be noticed.
+ONLY_SOURCE = {("rclone lsjson", "IsDir"), ("rclone lsjson", "Name"), ("containers", "CryptoMigrationOn")}
+
+
+def believable(what, path, value, real):
+    return (what, path[-1]) in ONLY_SOURCE and type(value) is type(real) and value != ""
+
+
 def one(job):
-    command, name, what, path, drive, value = job
+    command, name, what, path, drive, value, real = job
     Heard.missed = set()
 
     def said(asked, answer):
@@ -106,6 +114,8 @@ def one(job):
         return None if expected else f"{title}: {traceback.format_exc()}", False
     if promised and not problem and Heard.missed:
         problem = f"macOS didn't say {Heard.missed}, but the program goes on"
+    if problem and name and believable(what, path, value, real):
+        return None, False
     return problem and f"{title}: {problem}", promised
 
 
@@ -116,7 +126,7 @@ def main():
         for (what, path, drive), item in answers(command).items():
             others = ["(nothing)", None, "", "x", 0, 1, [], {}, True, False] + ([item + "x", item[:-1]] if isinstance(item, str) else [])
             for name in [None, *names(command)]:
-                groups.append([(command, name, what, path, drive, value) for value in others if name or repr(value) != repr(item)])
+                groups.append([(command, name, what, path, drive, value, item) for value in others if name or repr(value) != repr(item)])
     # Whether something is missing when all is well comes first, and is always tried in full.
     first = [group for group in groups if not group[0][1]]
     problems, count, total, promised = try_all(first, one, 600, chance)

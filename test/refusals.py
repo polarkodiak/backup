@@ -100,9 +100,14 @@ def setup():
                 w.stops(text, "no backup set up")
     with case(HETZNER, None) as w:
         # Another file is in the directory, or a backup that this Mac doesn't know.
-        with patch.object(w, "rclone", lambda args, real=w.rclone: (0, b'[{"Name": "x", "IsDir": false}]', b"")
+        with patch.object(w, "rclone", lambda args, real=w.rclone: (0, b'[{"Name": "x", "Path": "x", "IsDir": false}]', b"")
                           if args[0] == "lsjson" and not args[1].endswith(".ssh") else real(args)):
             w.stops("start", "already holds other files")
+        # An entry of which nobody can say what it is. It could be a folder with SSH keys.
+        for answer in (b'{}', b'[1]', b'[{"Name": "x", "Path": "x"}]', b'[{"Name": "x", "Path": "x", "IsDir": "true"}]', b'[{"Name": "", "Path": "x", "IsDir": true}]',
+                       b'[{"Name": "x", "IsDir": true}]', b'[{"Name": null, "Path": "x", "IsDir": true}]'):
+            with patch.object(w, "rclone", lambda args, real=w.rclone: (0, answer, b"") if args[0] == "lsjson" and not args[1].endswith(".ssh") else real(args)):
+                w.stops("start", "isn't clear")
         w.online.empty = False
         w.stops("start", "already holds a backup")
         w.online.empty = True

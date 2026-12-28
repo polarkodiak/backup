@@ -1,9 +1,11 @@
-"""Run the guides' own command that compares a new drive with Second Copy, on a Mac that has no rrbackup.
+"""Run the guides' own commands for a Mac that has no rrbackup: one compares a new drive with Second Copy, one makes a password.
 
 The files on Second Copy can be the last ones, so a difference that this command overlooks can cost them. Each case below changes
 one thing in a copy of a folder. All but the harmless ones have to be noticed. Everything runs with macOS's own programs."""
+import collections
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -11,6 +13,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import docs
+from fixture import b
 
 MAC = sys.platform == "darwin"
 NAMES = ("plain.txt", ".hidden", ".TemporaryItems", ".Trashes", ".Spotlight-V100", ".fseventsd", ".DocumentRevisions-V100", " spaces ", "new\nline", "tab\t*?[x]",
@@ -74,7 +77,41 @@ def changes():
     yield "something new", lambda one, two: (two / "new").touch(), False
 
 
+def new_passwords():
+    """The guides' command for a new login password. It must make the same kind of password as rrbackup, or none at all."""
+    made, letters = set(), collections.Counter()
+    for folder, names in (("hetzner", ("Main", "Access")), ("hostbrr", ("Access",))):
+        blocks = [body for _, body in docs.blocks((docs.ROOT / folder / "RECOVERY.md").read_text()) if "new_password" in body]
+        assert [re.search(r"(?m)^new_password (\w+)$", body)[1] for body in blocks] == list(names)
+
+        def make(count=1, before=""):
+            """Instead of a person, a function answers the questions: it types what is on the screen."""
+            person = f'read() {{ : ${{(P)${{2%%\\?*}}::=$word}} }}\n{before}\n'
+            text = person + "\n".join(blocks) + f"\nfor n in {{1..{count}}}; do " + "; ".join(f"new_password {name}" for name in names) + "; done\n"
+            with tempfile.TemporaryDirectory() as home:
+                done = subprocess.run(["zsh", "-f"], input=text.encode(), capture_output=True, cwd=home, env=dict(PATH="/usr/bin:/bin:/usr/sbin:/sbin", HOME=home, LANG="C.UTF-8"))
+                assert not list(Path(home).iterdir()), "Making a password leaves a file behind"
+            output = done.stdout.decode()
+            return re.findall(r"(?m)^(?:\x1b\[\S*[HJlh])*([A-Z]\w+1-\S*)$", output), output, done.stderr.decode()
+        passwords, output, errors = make(150)
+        assert len(passwords) == 151 * len(names) == output.count("Both copies are right.") and not errors, (len(passwords), output[-500:], errors)
+        for number, password in enumerate(passwords):
+            assert b.understood(names[number % len(names)], password) == password, password
+            letters.update(password.partition("-")[2].replace("-", "")[:b.RANDOM])
+        made |= set(passwords)
+        # If anything that the command needs is missing or answers wrongly, there is no password. A weak one would look fine.
+        for name, does in (("od", "true"), ("od", "false"), ("od", 'command od "$@" | head -n 2'), ("shasum", "true"), ("shasum", "echo x"), ("sed", "true"), ("sed", "cat")):
+            passwords, output, _ = make(1, f"{name}() {{ {does}; }}")
+            assert not passwords and "Both copies" not in output and "could not make a password" in output, (name, does, output)
+    total = sum(letters.values())
+    assert len(made) == 151 * 3 and total == len(made) * b.RANDOM and set(letters) == set(b.ALPHABET)
+    # Each of the 32 letters comes equally often. This far from the average is less likely than one in a billion.
+    assert all(abs(count - total / 32) < 7 * (total / 32) ** .5 for count in letters.values()), letters
+    print(f"PASS passwords by hand: {len(made)}, all in the form that rrbackup makes, and none if a program that they need fails")
+
+
 def main():
+    new_passwords()
     command, = {body for name in ("hetzner", "hostbrr") for _, body in docs.blocks((docs.ROOT / name / "RECOVERY.md").read_text()) if "New drive: " in body}
     count = 0
     # The two have to be on different drives. A Mac gets a small one that exists only in a file.
@@ -111,7 +148,7 @@ def main():
                 output = judge(what, run(one.name, two.name), not noticed)
                 assert before == [(str(path), path.lstat().st_mtime_ns) for root in (one, two) for path in sorted(root.rglob("*"))], what
                 if what == "nothing":
-                    assert f"NO DIFFERENCE in {files} files. Tags and dates were not compared." in output, output
+                    assert f"NO DIFFERENCE in {files} files. Tags, dates and 1 .DS_Store files were not compared." in output, output
                     # Someone's own settings, and wrong names at both questions.
                     judge(what, run(one.name, two.name, "alias find=true cmp=true rm=true; setopt ksh_arrays sh_word_split no_multibyte glob_subst; umask 777\n"), True)
                     (shelf / "Unfinished-x").mkdir()

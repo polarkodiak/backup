@@ -22,7 +22,7 @@ DIFFERENT = {
                   "Step 9. Keep it working", "Renew the offline copy"},
     "RECOVERY.md": {"Replace the drive", "Damaged backup", "If the online backup is gone", "Lock someone out", "Start a new backup",
                     "The online storage is getting full", "No answer", "Login refused", "Other files are in the way",
-                    "Server identity", "SSH keys", "Restore without rrbackup"},
+                    "Server identity", "SSH keys", "Restore without rrbackup", "Get a safe login", "Make a new password without rrbackup"},
 }
 
 
