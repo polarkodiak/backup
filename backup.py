@@ -257,12 +257,12 @@ def proven_state():
     """The records, once the person's saved value proves that nothing else changed them.
 
     An interrupted run can leave newer records, whose value nobody has seen. The person's value then still fits a copy:
-    the one with the last value shown, or the one that was used last. Whatever that copy lacks has to be confirmed.
+    one with the last value shown, or the one that was used last. Whatever that copy lacks has to be confirmed.
     An interrupted run only adds to the records. If anything else is different, something else changed them."""
     latest = needed_state()
     typed, raw = ask_digest("The last Inventory SHA-256 you saved: "), (ROOT / "state.json").read_bytes()
     if typed != digest(raw):
-        copies = [path for path in (ROOT / "shown.json", ROOT / "before.json") if os.path.lexists(path)]
+        copies = [ROOT / name for name in ("shown.json", "showing.json", "before.json") if os.path.lexists(ROOT / name)]
         for path in copies:
             private(path)
         raw = next((raw for raw in (path.read_bytes() for path in copies) if typed == digest(raw)), None)
@@ -289,8 +289,10 @@ def follows(latest, state):
 
 def show_inventory():
     raw = (ROOT / "state.json").read_bytes()
+    # A run can be cut off right before or after this value appears. With two copies, both this value and the one before
+    # it are accepted then.
+    write_private(ROOT / "showing.json", raw)
     print("Inventory SHA-256:", digest(raw), flush=True)
-    # In this order, any value that was shown fits state.json or shown.json, even if the run is cut off in between.
     write_private(ROOT / "shown.json", raw)
 
 

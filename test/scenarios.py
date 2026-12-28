@@ -1070,7 +1070,7 @@ def damaged_records(c):
           has="RECONNECTED")
     # The other small files are replaced, even if they are links. What a link points to stays as it is.
     outside = c.work / "outside"
-    for name in ("check.json", "checked.txt", "status.txt", "before.json", "shown.json"):
+    for name in ("check.json", "checked.txt", "status.txt", "before.json", "shown.json", "showing.json"):
         outside.write_text("{")
         (c.home / ".rrbackup" / name).unlink(missing_ok=True)
         (c.home / ".rrbackup" / name).symlink_to(outside)

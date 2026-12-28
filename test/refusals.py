@@ -610,7 +610,24 @@ def words():
             return w.command(w.mac, "backup", **dict(dict(value=w.mac.values[-1]), **answers))[0]
         says(w.command(w.mac, "start")[0], "This Mac is set up", w.mac.values[0])
         says(backup(), "BACKUP COMPLETE", "a full check is due", lacks=("Newest backup so far", "WARNING", "not recorded that yet"))
-        assert known(w) == known(w, "shown.json") and b.digest(known(w, "before.json")) == w.mac.values[0]
+        assert known(w) == known(w, "shown.json") == known(w, "showing.json") and b.digest(known(w, "before.json")) == w.mac.values[0]
+        # Cut off right before and right after the value appears: every value that is on paper by then is accepted.
+        write, values = b.write_private, w.mac.values
+        for name in ("showing.json", "shown.json"):
+            def cut(path, data):
+                if path.name == name and name == "shown.json":
+                    raise KeyboardInterrupt
+                write(path, data)
+                if path.name == name:
+                    raise KeyboardInterrupt
+            old, count = values[-1], len(values)
+            with patch.object(b, "write_private", cut):
+                assert "interrupted" in backup()
+            assert (len(values) > count) == (name == "shown.json")
+            for value in (old, values[-1]):
+                with patch.object(b, "inspect_volume", Mock(side_effect=b.Stop("accepted"))):
+                    w.stops("backup", "accepted", value=value, unchanged=False)
+            backup(mine="MINE")
         for days, due in ((89, False), (90, False), (91, True)):
             (w.mac.root / "checked.txt").write_text((datetime.date.today() - datetime.timedelta(days=days)).isoformat())
             says(backup(), "Newest backup so far: Backup ", *["a full check is due"] * due, lacks=["a full check is due"] * (not due))
@@ -626,7 +643,7 @@ def words():
         w.online.damaged.clear()
         cut = json.loads(known(w))["snapshots"][-1]
         assert cut["id"] == w.online.ever[-1] and cut["status_id"] is None
-        for path in ("shown.json", "before.json"):
+        for path in ("shown.json", "showing.json", "before.json"):
             (w.mac.root / path).chmod(0o644)
             w.stops("backup", "unexpected ownership", value=value)
             (w.mac.root / path).chmod(0o600)
@@ -681,7 +698,7 @@ def words():
         says(w.command(w.mac, "recover", file=str(path), with_it=value)[0], "RESTORE COMPLETE", lacks=("ADOPT", "no records"))
         assert known(w) == before
         # Without the marks of an earlier run, the value of records with backups isn't simply shown again.
-        for name in ("shown.json", "before.json"):
+        for name in ("shown.json", "showing.json", "before.json"):
             (w.mac.root / name).unlink()
         assert value not in w.stops("start", "Setup is already complete")
         assert value not in w.stops("reconnect", "Compare the last line", "Nothing was changed", matches="")
