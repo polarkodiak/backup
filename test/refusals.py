@@ -425,6 +425,14 @@ def another_mac():
         for answer in ("", "adopt"):
             assert not w.command(new, "recover", adopt=answer, **{key: file[key] for key in ("file", "with_it")})[1]
             assert not (new.root / "state.json").exists()
+        output = w.command(new, "recover", adopt="ADOPT", **{key: file[key] for key in ("file", "with_it")})[0]
+        assert "continues the backup" in output and (new.root / "state.json").read_bytes() == path.read_bytes(), output
+        assert "BACKUP COMPLETE" in w.command(new, "backup", value=value)[0]
+        for sid in w.online.notes(w.online.ever[-1]) + [w.online.ever[-1]]:
+            del w.online.rows[sid]
+        w.online.ever.pop()
+        shutil.rmtree(new.root)
+        new.root.mkdir(mode=0o700)
         gone = w.online.rows.pop(w.online.ever[0])
         w.stops("recover", "does not match the online backup", **file)
         w.online.rows[gone["id"]] = dict(gone, tags=["test"])
@@ -689,6 +697,12 @@ def words():
         assert "Part 1" not in w.stops("check", "backups are missing")
         says(w.command(w.mac, "restore", number="1")[0], "FILES MAY BE MISSING", "Your last backup may be another one that is gone",
              lacks=("the newest backup is not known to be complete",))
+    with case() as w:  # The note about a backup arrived after the records were saved.
+        state = json.loads(known(w))
+        state["snapshots"][-1].update(status_id=None, unread=None)
+        (w.mac.root / "state.json").write_text(json.dumps(state))
+        says(w.command(w.mac, "backup", value=b.digest(known(w)))[0], "is marked complete. This Mac had not recorded that yet", "BACKUP COMPLETE")
+        assert [item["unread"] for item in json.loads(known(w))["snapshots"] if item["kind"] == "drive"] == [0, 0]
     with case() as w:  # A Mac with records keeps them, whatever recover shows.
         value = w.mac.values[-1]
         w.command(w.mac, "records", just_saved=value)
