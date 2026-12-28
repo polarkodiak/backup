@@ -29,4 +29,4 @@ If you are not sure, choose Hetzner. Its snapshots protect the online backup eve
 | [`install.sh`](install.sh) | The installer. It accepts only files with a known SHA-256 |
 | [`test`](test) | The tests, which run for both providers |
 
-In December 2026 this repository briefly held an offline edition, which backs up only to a second drive at home. The program was called boxbackup then. That edition is kept [in the history](https://github.com/polarkodiak/backup/tree/6ba7ba6c730088be27b12e3c3338d8cf91c48ae4).
+In December 2026 this repository briefly held an offline edition, which backs up only to a second drive at home. The program was called boxbackup then. You can find that edition in the repository history at commit `6ba7ba6c730088be27b12e3c3338d8cf91c48ae4`.

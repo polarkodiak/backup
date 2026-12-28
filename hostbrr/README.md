@@ -50,7 +50,7 @@ Do the steps in order and finish each one before starting the next. If you see s
    ```
 
 3. Get the program:
-   - **For the first installation and for every new version:** if Downloads already holds a folder or ZIP named `backup-main`, move it to the Trash. Then open [this repository's main page](https://github.com/polarkodiak/backup) in your browser. Click **Code**, then **Download ZIP**. In Downloads, double-click the ZIP if there is no folder named `backup-main` yet.
+   - **For the first installation and for every new version:** if Downloads already holds a folder or ZIP named `backup-main`, move it to the Trash. On GitHub, open [the top of this repository](../). If you are reading a printed or downloaded guide, ask the person who reviewed the installer for the repository link. Check that the selected branch is `main`. Click the green **Code** button, then **Download ZIP**. In Downloads, double-click the ZIP if there is no folder named `backup-main` yet.
    - **To install the same version again,** for example on a new Mac: don't download it, because a new download can be a newer version with a different SHA-256. If Downloads already holds a folder named `backup-main`, move it to the Trash. Copy the folder `rrbackup-…` from `Second Copy` to Downloads and rename the copy to `backup-main`. If there are several, take the one whose name ends with the first eight characters of the last SHA-256 on Sheet 2. If you haven't done step 8 yet, use the folder that is still in Downloads.
 
 4. Go to that folder. If macOS asks whether Terminal may access Downloads, click **Allow**.
