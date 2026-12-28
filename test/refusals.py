@@ -352,13 +352,11 @@ def restoring():
         with patch.object(b.Path, "home", lambda: home):
             output, status, _ = w.command(w.mac, "restore", target="THIS MAC", newest="")
         assert not status and str(home) in output, output
-        with patch.object(b.sys, "platform", "darwin"), patch.object(b.Path, "home", lambda: Path("/proc")), \
-             patch.object(b, "require_mac", lambda: None), patch.object(model, "Path", Path):
-            here = Path("/Users").exists()
-            if not here:  # Only a Mac has this folder. Another disk stands for a home folder elsewhere.
-                real = os.stat
-                with patch.object(b.Path, "stat", lambda self, **options: real("/" if str(self) == "/Users" else self)):
-                    w.stops("restore", "not on this Mac's own disk", target="THIS MAC")
+        # A home folder on another disk. /dev is one on every system, and only a Mac has /Users.
+        real = b.Path.stat
+        with patch.object(b.sys, "platform", "darwin"), patch.object(b.Path, "home", lambda: Path("/dev")), \
+             patch.object(b.Path, "stat", lambda self, **options: real(Path("/") if str(self) == "/Users" else self, **options)):
+            w.stops("restore", "not on this Mac's own disk", target="THIS MAC")
         with patch.object(b.shutil, "disk_usage", lambda place: SimpleNamespace(free=1)):
             w.stops("restore", "Not enough space")
             assert not w.command(w.mac, "restore", path="/two.txt", newest="")[1], "one small file needs no space for everything"

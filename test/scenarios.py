@@ -219,7 +219,8 @@ def finding(c):
     # Whatever find shows brings back exactly that file.
     seen = c.run("find", ("*.jpg: ", "*"), *c.secrets(), has="/Trips/odd\\u001b[31m.txt ", lacks="\x1b[31m")
     shown = [line.partition("   (backup")[0] for line in seen.splitlines() if "   (backup" in line]
-    assert len(shown) == len(set(shown)) == sum(1 for _ in c.source.rglob("*")), shown
+    # A real drive also has the folders that macOS manages.
+    assert len(shown) == len(set(shown)) == sum(path.relative_to(c.source).parts[0] not in b.SKIPPED for path in c.source.rglob("*")), shown
     for text in [text for text in shown if text.startswith("/Trips/") and "IMG" not in text] + [f"{nested}/Day One.txt"[len(str(c.source)):]]:
         assert text in shown, text
         real = b.unspelled(text)
@@ -1113,6 +1114,8 @@ def guide_commands(c):
         time.sleep(.5)
         # Terminal sends pasted text like this.
         zsh.send(b"\x1b[200~" + body.rstrip().encode() + b"\x1b[201~\n")
+        # The shell shows the pasted text, questions included, until this says that it runs it. Only then answer.
+        zsh.expect("\x1b[?2004l")
         for prompt, reply in replies:
             zsh.answer(prompt, reply)
         zsh.expect(result)
