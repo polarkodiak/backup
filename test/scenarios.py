@@ -920,10 +920,10 @@ def everything_lost(c):
     files = line.split(" files")[0].split()[-1].replace(",", "")
     answers = ("Second Copy: ", name), ("New drive: ", c.source.name)
     zsh.paste(command, *answers, result=f"NO DIFFERENCE in {files} files. Tags and dates were not compared.")
-    (c.source / "Trips/Day One.txt").rename(c.work / "aside")
+    (c.source / "Trips/Day One.txt").rename(c.source / "aside")
     zsh.paste(command, *answers, result="Missing or different: Trips/Day One.txt")
     zsh.expect(f"NOT THE SAME. {int(files) - 1} files are the same, 1 items are missing or different.")
-    (c.work / "aside").rename(c.source / "Trips/Day One.txt")
+    (c.source / "aside").rename(c.source / "Trips/Day One.txt")
     assert "not found" not in zsh.seen and "NO DIFFERENCE in" not in zsh.paste(command, ("Second Copy: ", name), ("New drive: ", ""), result="Nothing was compared.")
     zsh.send(b"exit\n")
     zsh.finish()
@@ -1485,8 +1485,13 @@ def earlier_version(c):
 
 
 class FakeVolumes:
+    """Folders in place of drives. Like real drives, they are on another device than the home folder, if there is one."""
+
     def __init__(self, base):
-        self.base = base / "Volumes"
+        other = Path("/dev/shm")
+        apart = other.is_dir() and os.access(other, os.W_OK) and other.stat().st_dev != base.stat().st_dev
+        self.outer = Path(tempfile.mkdtemp(dir=other if apart else base)).resolve()
+        self.base = self.outer / "Volumes"
         self.base.mkdir()
 
     def make(self, name, case_sensitive=False):
@@ -1502,7 +1507,7 @@ class FakeVolumes:
         shutil.rmtree(drive, ignore_errors=True)
 
     def close(self):
-        pass
+        shutil.rmtree(self.outer, ignore_errors=True)
 
 
 class MacVolumes:
