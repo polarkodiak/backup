@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 import traceback
+from unittest.mock import patch
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -44,7 +45,7 @@ class Case:
                 (self.store / name).mkdir(parents=True)
             (self.store / ".shadow").write_text("x")
         self.servers = {self.user: (self.server.port, self.server.pin)}
-        self.extra, self.others, self.saved = {}, [], {}
+        self.extra, self.others, self.saved, self.zone = {}, [], {}, "America/Denver"
         tag = self.work.name[-6:]
         self.source, self.spare = volumes.make("Family Photos " + tag), volumes.make("Spare " + tag)
         folder = self.source / "Trips"
@@ -56,7 +57,7 @@ class Case:
 
     def env(self):
         return dict(HOME=str(self.home), PATH="/usr/bin:/bin:/usr/sbin:/sbin", TERM="xterm", LANG="en_US.UTF-8",
-                    TMPDIR=str(self.work), RRBACKUP=os.environ.get("RRBACKUP", ""), RRBACKUP_TOOLS=str(TOOLS),
+                    TZ=self.zone, TMPDIR=str(self.work), RRBACKUP=os.environ.get("RRBACKUP", ""), RRBACKUP_TOOLS=str(TOOLS),
                     RRBACKUP_TEST=json.dumps(dict(servers=self.servers, volumes=str(self.source.parent), **self.extra)))
 
     def secrets(self, first="Access", **changed):
@@ -165,8 +166,12 @@ def routine(c):
     attribute(c.source / "Trips/Day One.txt", "blue")
     os.utime(c.source / "Trips/Day One.txt", (1e9, 1e9))
     c.start()
-    c.run("start", status=1, has="already complete")
+    # Until there is a backup, a value that got lost is shown again.
+    value = c.saved[c.home]
+    c.run("start", has="Save the value below")
+    assert c.saved[c.home] == value
     c.backup(has=("BACKUP COMPLETE", "Backup 1 ", "a full check is due"))
+    c.run("start", status=1, has="already complete", lacks="SHA-256:")
     (c.source / "Trips/new.txt").write_text("second")
     c.backup(has=("Backup 2 ", "1 new, 0 changed"))
     c.run("list", *c.secrets(), has=("Backup 1 ", "Backup 2 "), lacks="WARNING")
@@ -175,14 +180,17 @@ def routine(c):
     seen = c.run("restore", *c.secrets(), NEWEST, ALL, ("own disk: ", c.spare.name))
     same(c.source, c.restored(seen))
     c.run("compare", ("the originals: ", c.source.name), ("the copy: ", f"{c.spare.name}/{c.restored(seen).name}"),
-          has="SAME. All 5 files", lacks="different physical drive")
+          has="SAME. All 5 files", lacks=("different physical drive", "VERIFIED"))
     c.extra["separate"] = True
     offline = ("the originals: ", c.source.name), ("the copy: ", f"{c.spare.name}/{c.restored(seen).name}")
-    c.run("compare --offline", *offline, has=("The copy is on a different physical drive", "SAME. All 5 files"))
     c.extra = dict(together=True)
     c.run("compare --offline", *offline, status=1, has="Not an offline copy", lacks="SAME")
+    c.extra = dict(separate=True)
+    folder = c.restored(seen)
+    c.run("compare --offline", *offline, has=("The copy is on a different physical drive", "SAME. All 5 files", "OFFLINE COPY VERIFIED"))
     c.extra = {}
-    copy = c.restored(seen) / "Trips/Day One.txt"
+    assert not folder.exists()
+    copy = folder.with_name(folder.name.replace("Restored-", "Verified-")) / "Trips/Day One.txt"
     assert attribute(copy) == "blue" and copy.stat().st_mtime == 1e9
     before = c.records.read_bytes()
     c.run("check", *c.secrets(), has=("Part 3 of 3", "FULL CHECK COMPLETE"), lacks="NOTE")
@@ -193,23 +201,43 @@ def routine(c):
 def finding(c):
     trips = c.source / "Trips"
     # Mac screenshots have a narrow space before PM. Accents can be stored as separate characters.
-    names = ("Screenshot 2026-12-24 at 3.04.05\u202fPM.png", "re\u0301sume\u0301.txt", "plan [final].txt", "odd\x1b[31m.txt")
+    names = ("Screenshot 2026-12-24 at 3.04.05\u202fPM.png", "re\u0301sume\u0301.txt", "plan [final].txt", "odd\x1b[31m.txt",
+             "two\nlines.txt", "two?lines.txt", "two\\nlines.txt", "end ", "$(id)`id`'\".txt")
     for name in names:
         (trips / name).write_text(name)
+    # The drive holds a copy of its own path, as after copying a whole Mac.
+    nested = c.source / str(trips)[1:]
+    nested.mkdir(parents=True)
+    (nested / "Day One.txt").write_text("nested")
     c.start()
     c.backup()
     c.backup()
     c.run("find", ("*.jpg: ", "img*"), *c.secrets(), has="/Trips/IMG [1]*.jpg   (backup 1 to 2)")
     for name, typed in zip(names, ("Screenshot 2026-12-24 at 3.04.05 PM.png", "r\u00e9sum\u00e9.txt", "Plan [final].txt")):
-        c.run("find", ("*.jpg: ", typed), *c.secrets(), has=f"/Trips/{name}   (backup 1 to 2)")
-    c.run("find", ("*.jpg: ", "odd*"), *c.secrets(), has="/Trips/odd?[31m.txt", lacks="\x1b[31m")
-    seen = c.run("restore", *c.secrets(), NEWEST, ("for everything: ", "/Trips/" + names[0]), ("own disk: ", c.spare.name))
-    assert (c.restored(seen) / "Trips" / names[0]).read_text() == names[0]
+        c.run("find", ("*.jpg: ", typed), *c.secrets(), has=f"/Trips/{b.spelled(name)}   (backup 1 to 2)")
     c.run("find", ("*.jpg: ", "nothing-like-this"), *c.secrets(), status=1, has="Nothing found")
-    for path in ("/Trips/IMG [1]*.jpg", str(c.source / "Trips/café ünï.txt"), "/Trips"):
+    # Whatever find shows brings back exactly that file.
+    seen = c.run("find", ("*.jpg: ", "*"), *c.secrets(), has="/Trips/odd\\u001b[31m.txt ", lacks="\x1b[31m")
+    shown = [line.partition("   (backup")[0] for line in seen.splitlines() if "   (backup" in line]
+    assert len(shown) == len(set(shown)) == sum(1 for _ in c.source.rglob("*")), shown
+    for text in [text for text in shown if text.startswith("/Trips/") and "IMG" not in text] + [f"{nested}/Day One.txt"[len(str(c.source)):]]:
+        assert text in shown, text
+        real = b.unspelled(text)
+        seen = c.run("restore", *c.secrets(), NEWEST, ("for everything: ", text), ("own disk: ", c.spare.name),
+                     has=("Found: a file", "RESTORE COMPLETE", "only one part of that backup: " + text))
+        found, folder = [path for path in c.restored(seen).rglob("*") if path.is_file()], c.restored(seen)
+        assert folder.name.startswith("Part-"), folder
+        assert [str(path)[len(str(folder)):] for path in found] == [real], (found, real)
+        assert found[0].read_bytes() == Path(str(c.source) + real).read_bytes()
+        shutil.rmtree(folder)
+    # A path that starts with the drive isn't taken for one without it.
+    c.run("restore", *c.secrets(), NEWEST, ("for everything: ", str(c.source / "Trips/new.txt")), status=1,
+          has=("Nothing in this backup matches", "Leave out"))
+    c.run("restore", *c.secrets(), NEWEST, ("for everything: ", "/trips"), status=1, has="Capital letters count")
+    for path in ("/Trips/IMG [1]*.jpg", "/Trips/café ünï.txt", "/Trips/"):
         seen = c.run("restore", *c.secrets(), NEWEST, ("for everything: ", path), ("own disk: ", c.spare.name),
                      has="RESTORE COMPLETE")
-        place = path.replace(str(c.source), "")
+        place = path.rstrip("/")
         found = c.restored(seen)
         assert [p.name for p in found.iterdir()] == ["Trips"]
         if place == "/Trips":
@@ -225,8 +253,8 @@ def restore_choices(c):
     c.run("restore", *c.secrets(), NEWEST, ALL, ("own disk: ", c.source.name), status=1, has="Choose a different one")
     c.run("restore", *c.secrets(), ("the newest: ", "7"), status=1, has="no backup with that number")
     c.run("restore", *c.secrets(), NEWEST, ("for everything: ", "/Trips/../x"), status=1, has="must start with /")
-    c.run("restore", *c.secrets(), NEWEST, ("for everything: ", "/Nope"), ("own disk: ", c.spare.name), status=1,
-          has="Nothing in this backup matches")
+    c.run("restore", *c.secrets(), NEWEST, ("for everything: ", "/Nope"), status=1, has="Nothing in this backup matches")
+    assert not list(c.spare.iterdir()) or MAC
     c.run("restore", *c.secrets(), NEWEST, ALL, ("own disk: ", "Not Connected"), status=1, has="No drive named")
     c.extra["filevault"] = False
     c.run("restore", *c.secrets(), NEWEST, ALL, ("own disk: ", "THIS MAC"), status=1, has="FileVault is off")
@@ -521,7 +549,8 @@ def interrupted_check(c):
     c.run("check --continue", *c.secrets(), has=("IN SEVERAL RUNS", "were not read again"),
           lacks=("FULL CHECK COMPLETE", "downloading and checking"))
     # Notes that are too old, impossible or about other backups don't count.
-    for old, new in ((str(b.datetime.date.today()), "2020-01-01"), (str(b.datetime.date.today()), "2999-01-01"),
+    today = json.loads(note)["days"]["1"]  # On the Mac, which can be in another time zone than this test.
+    for old, new in ((today, "2020-01-01"), (today, "2999-01-01"),
                      ('"1"', '"0"'), ('"ids": [', '"ids": ["x", ')):
         assert old in note
         path.write_text(note.replace(old, new))
@@ -733,11 +762,128 @@ def capitals(c):
     c.start()
     c.backup()
     c.run("restore", *c.secrets(), NEWEST, ALL, ("own disk: ", c.spare.name), status=1, has="can't hold both")
-    assert not list(c.spare.glob("Restored-*"))
+    assert not list(c.spare.glob("*-*"))
     c.volumes.remove(c.spare)
     c.spare = c.volumes.make("Case Spare " + c.work.name[-6:], True)
     seen = c.run("restore", *c.secrets(), NEWEST, ALL, ("own disk: ", c.spare.name), has="RESTORE COMPLETE")
     same(c.source, c.restored(seen))
+
+
+def own_names(c):
+    """Only folders with these names belong to macOS. Files and links of one's own are backed up and compared."""
+    file, link = c.source / ".TemporaryItems", c.source / ".DocumentRevisions-V100"
+    (c.source / ".Trashes").mkdir(exist_ok=True)
+    if file.exists():
+        file.rmdir()
+    file.write_text("mine")
+    link.symlink_to("Trips")
+    c.start()
+    c.backup()
+    seen = c.run("restore", *c.secrets(), NEWEST, ALL, ("own disk: ", c.spare.name))
+    copy = c.restored(seen)
+    assert (copy / file.name).read_text() == "mine" and os.readlink(copy / link.name) == "Trips"
+    assert not (copy / ".Trashes").exists()
+    c.run("compare", ("the originals: ", c.source.name), ("the copy: ", f"{c.spare.name}/{copy.name}"), has="SAME. ")
+    # If macOS makes the folder later, its contents are left out again.
+    file.unlink()
+    file.mkdir()
+    (file / "x").write_text("x")
+    c.backup()
+    c.run("restore", *c.secrets(), NEWEST, ("for everything: ", "/.TemporaryItems"), status=1, has="Nothing in this backup matches")
+
+
+def dates(c):
+    """Numbers and dates never change afterwards, whatever the Mac's clock and time zone say."""
+    c.start()
+    first = c.backup().split("in your record:")[1].strip()
+    c.zone = "Pacific/Auckland"
+    c.run("list", *c.secrets(), has=first)
+    c.extra["clock"] = -400
+    c.backup(("to stop: ", ""), status=1, has=("WARNING: this Mac's clock says", "Nothing was changed"))
+    second = c.backup(("to stop: ", "RIGHT"), has="Backup 2 ").split("in your record:")[1].strip()
+    third = c.backup(("to stop: ", "RIGHT"), has="Backup 3 ").split("in your record:")[1].strip()
+    c.extra = {}
+    c.zone = "America/Denver"
+    seen = c.run("list", *c.secrets(), has=(first, second, third), lacks="WARNING")
+    assert seen.index(first) < seen.index(second) < seen.index(third)
+    # The last two dates were moved forward, so the clock is behind them for some minutes.
+    c.backup(("to stop: ", "RIGHT"), has="Backup 4 ")
+
+
+def forgotten_evidence(c):
+    """Whatever this Mac once knew stops it, even if the person continues with an earlier value."""
+    c.start()
+    c.backup()
+    value = c.saved[c.home]
+    c.backup()
+    latest, records = c.state()["snapshots"][-1], c.records.read_bytes()
+    b.run([str(TOOLS / "rclone"), "deletefile", "secret:restic/snapshots/" + latest["status_id"]], c.box().env)
+    c.settle()
+    c.saved[c.home] = value
+    c.backup(status=1, has=("from before the last backup", "complete was changed or deleted"))
+    assert c.records.read_bytes() == records
+    for command in ("list", "check --data-only"):
+        c.run(command, *c.secrets(), has=("WARNING: The note about", "changed or deleted"))
+
+
+def everything_lost(c):
+    """Months of use, then the Mac, the drive and the online backup are lost together. Only Second Copy and the paper are left."""
+    c.start()
+    second, paper = c.spare, []
+
+    def offline_copy():
+        seen = c.run("restore", *c.secrets(), NEWEST, ALL, ("own disk: ", second.name), has="RESTORE COMPLETE")
+        c.extra = dict(separate=True)
+        seen = c.run("compare --offline", ("the originals: ", c.source.name), ("the copy: ", f"{second.name}/{c.restored(seen).name}"),
+                     has="OFFLINE COPY VERIFIED")
+        c.extra = {}
+        lines = seen.split("Write this line in your record:")[1].strip().splitlines()
+        paper.append((lines[0].split("  ")[0], lines[0], seen.split("Contents SHA-256: ")[1].split()[0]))
+    c.backup()
+    offline_copy()
+    (c.source / "Trips/deleted in march.txt").write_text("only for a while")
+    (c.source / "Trips/Day One.txt").write_text("changed in february")
+    (c.source / ".DS_Store").write_text("Finder")
+    c.backup()
+    offline_copy()
+    # A small restore for practice, and one that was cut off, are on the same drive and newer.
+    c.run("restore", *c.secrets(), NEWEST, ("for everything: ", "/Trips"), ("own disk: ", second.name), has="RESTORE COMPLETE")
+    terminal = c.begin("restore", *c.secrets(), NEWEST, ALL, ("own disk: ", second.name))
+    terminal.expect("Restoring to")
+    os.killpg(terminal.pid, signal.SIGKILL)
+    terminal.finish()
+    kept = c.work / "what was on the drive"
+    shutil.copytree(c.source, kept, symlinks=True, ignore=shutil.ignore_patterns(*b.SKIPPED))
+    c.volumes.remove(c.source)
+    shutil.rmtree(c.folder)
+    c.forget_mac()
+    kinds = sorted(path.name.split("-")[0] for path in second.iterdir() if not path.name.startswith("."))
+    assert kinds in (["Part", "Unfinished", "Verified", "Verified"], ["Part", "Verified", "Verified"]), kinds
+    # What the guide says: the newest folder named Verified that is in the paper record.
+    name, line, value = paper[-1]
+    assert (second / name).is_dir() and name in line
+    # Only here can two copies be made in the same minute. Their names then don't say which one is newer.
+    assert name[:24] == max(path.name[:24] for path in second.glob("Verified-*")), name
+    c.source = c.volumes.make(c.source.name)
+    for item in (second / name).iterdir():
+        subprocess.run(["cp", "-a" if not MAC else "-pPR", str(item), str(c.source)], check=True)
+    c.run("compare", ("the originals: ", f"{second.name}/{name}"), ("the copy: ", c.source.name), has=("SAME. ", value), lacks="WARNING")
+    same(kept, c.source)
+    # Any other folder is noticed, by its name or its value.
+    part, = second.glob("Part-*")
+    (c.source / "x").mkdir()
+    subprocess.run(["cp", "-a" if not MAC else "-pPR", str(part), str(c.source / "x")], check=True)
+    c.run("compare", ("the originals: ", f"{second.name}/{part.name}"), ("the copy: ", f"{c.source.name}/x/{part.name}"),
+          has=("holds only one part of a backup", "SAME. "), lacks=value)
+    older = second / paper[0][0]
+    c.run("compare", ("the originals: ", f"{second.name}/{older.name}"), ("the copy: ", c.source.name), status=3, has="DIFFERENT")
+    # A file on Second Copy that was changed or damaged since then doesn't fit the paper any more.
+    subprocess.run(["rm", "-r", str(c.source / "x")], check=True)
+    for folder in (second / name, c.source):
+        with open(folder / "big.bin", "r+b") as handle:
+            handle.write(b"damaged")
+        os.utime(folder / "big.bin", (1e9, 1e9))
+    c.run("compare", ("the originals: ", f"{second.name}/{name}"), ("the copy: ", c.source.name), has="SAME. ", lacks=value)
 
 
 def attacked(c):
@@ -854,8 +1000,11 @@ def rehearsal(c):
     main = Server(c.work, MAIN, c.pw["Main"], c.store.parent)
     c.others.append(main)
     c.servers[MAIN] = (main.port, main.pin)
+    c.extra["filevault"] = True
     seen = c.run("rescue", ("u123456: ", MAIN), ("mac-drive: ", ""), *c.secrets("Main"), ("the problem: ", "1"), NEWEST,
-                 ("for everything: ", "/Trips"), ("own disk: ", c.spare.name), has="RESTORE COMPLETE", lacks=("WARNING", "no record"))
+                 ("for everything: ", "/Trips"), ("own disk: ", "THIS MAC"), has=("RESTORE COMPLETE", "only one part of that backup: /Trips"),
+                 lacks=("WARNING", "no record"))
+    assert c.restored(seen).parent == c.home and c.restored(seen).name.startswith("Part-"), seen
     same(c.source / "Trips", c.restored(seen) / "Trips")
 
 
@@ -920,7 +1069,7 @@ def damaged_records(c):
           has="RECONNECTED")
     # The other small files are replaced, even if they are links. What a link points to stays as it is.
     outside = c.work / "outside"
-    for name in ("check.json", "checked.txt", "status.txt", "before.json"):
+    for name in ("check.json", "checked.txt", "status.txt", "before.json", "shown.json"):
         outside.write_text("{")
         (c.home / ".rrbackup" / name).unlink(missing_ok=True)
         (c.home / ".rrbackup" / name).symlink_to(outside)
@@ -938,11 +1087,21 @@ def guide_commands(c):
     """Run the commands that RECOVERY.md prints for a restore without rrbackup, changing only the server and places."""
     c.start()
     c.backup()
+    chosen, when, c.state_of_test = *(c.state()["snapshots"][-1][key] for key in ("id", "time")), c.state()["snapshots"][0]["id"]
+    # Backups with unread files, without a note, with two notes, and from a case-sensitive drive.
+    box, others = c.box(), []
+    for notes, tags in (([2], []), ([], []), ([0, 0], []), ([0], ["case-sensitive"])):
+        others.append(box.backup(c.source, "drive", *tags)[0]["snapshot_id"])
+        for note in notes:
+            with patch.object(b, "ROOT", c.work):
+                box.confirm(others[-1], note)
+    *others, capital = others
+    c.settle()
     everything = docs.blocks((Path(__file__).resolve().parents[1] / c.provider.name.lower() / "RECOVERY.md").read_text())
     clean, = [body for _, body in everything if body.startswith("env -i")]
     manual = [body for language, body in everything if language == "zsh"]
     assert len(manual) == 4
-    chosen, target, records = c.state()["snapshots"][-1]["id"], str(c.spare.parent) + "/", c.records
+    target, records = str(c.spare.parent) + "/", c.records
     c.forget_mac()
     settings = dict(c.env(), RCLONE_CONFIG_STORAGE_TYPE="local", RESTIC_REPOSITORY="elsewhere", RESTIC_PASSWORD="wrong")
     zsh = Terminal([shutil.which("zsh"), "-f", "-i"], settings)
@@ -965,39 +1124,52 @@ def guide_commands(c):
         paste('plutil() { local p; [[ "$6" == - ]] || { sed -n "s/.*\\"$2\\": \\"\\([^\\"]*\\).*/\\1/p" "$6"; return; }; '
               'read -r p; [[ -d "$p" ]] || return 1; case $2 in MountPoint) print -r -- "$p";; Internal) print false;; '
               'FilesystemType) print apfs;; FileVault) print $ENCRYPTED;; '
-              'VolumeUUID) if [[ -n "$SWAPPED" && -n "$(print -r -- "$p"/Restored-*(N))" ]]; then print ${(l:36::0:):-}; '
+              'VolumeUUID) if [[ -n "$SWAPPED" && -n "$(print -r -- "$p"/Unfinished-*(N))" ]]; then print ${(l:36::0:):-}; '
               'else cat "${p:h}/.${p:t}"; fi;; esac; }', result="% ")
         paste("ENCRYPTED=true", result="% ")
     # The server is not the one the page expects. Then none of the later blocks does anything.
-    paste(manual[0], ("username: ", c.user), result="verified: NO, stop here")
+    new = "server identity: "
+    paste(manual[0], ("username: ", c.user), (new, ""), result="verified: NO, stop here")
     before = len(zsh.seen)
     paste(manual[1], result="% ")
     paste(manual[2], result="% ")
-    paste(manual[3], ("Backup ID: ", "x"), ("Path in the backup: ", "/x"), ("Drive to restore to: ", c.spare.name),
+    paste(manual[3], ("Backup ID: ", "x"), ("Drive to restore to: ", c.spare.name),
           result="The server's identity is not verified")
     zsh.expect("Restored and verified: NO")
     paste("echo still-here", result="\nstill-here")
     assert not any(f"{word} password: " in zsh.seen[before:] for word in b.NAMES) and "for repository" not in zsh.seen[before:]
-    assert not list(c.spare.glob("Restored-*"))
-    paste(manual[0].replace(c.provider.pin, c.server.pin), ("username: ", c.user), result="verified: yes")
+    assert not list(c.spare.glob("*-*"))
+    # The provider has changed its key. Only the exact new value is accepted.
+    for wrong in ("yes", "SHA256:", c.provider.pin, c.server.pin[:-1]):
+        paste(manual[0], ("username: ", c.user), (new, wrong), result="verified: NO, stop here")
+    paste(manual[0], ("username: ", c.user), (new, c.server.pin), result="verified: yes")
+    paste(manual[0].replace(c.provider.pin, c.server.pin), ("username: ", c.user), (new, ""), result="verified: yes")
     paste(manual[1], *[(f"{n} password: ", c.pw[n]) for n in ("Access", "Crypt", "Salt")], result="% ")
     restic = ("password for repository: ", c.pw["Restic"])
-    paste(manual[2], restic, result=chosen[:8])
-    what, sure = (("Backup ID: ", chosen[:8]), ("Path in the backup: ", str(c.source))), "type RESTORE: "
+    before = len(zsh.seen)
+    paste(manual[2], restic, result=f"{when}  {chosen}  {c.source}  complete")
+    zsh.expect("% ")
+    listed = zsh.seen[before:]
+    for row, kind in ((others[0], "INCOMPLETE"), (others[1], "NOT CONFIRMED"), (others[2], "NOT CONFIRMED"), (capital, "complete")):
+        assert f"{row}  {c.source}  {kind}\r\n" in listed, listed[-3000:]
+    assert listed.count(str(c.source)) == 5 and "rrbackup-test" not in listed, listed[-3000:]
+    what, sure = (("Backup ID: ", chosen[:8]),), "type RESTORE: "
     if not MAC:
         paste("ENCRYPTED=false", result="% ")
 
-    def nothing(name, *replies, says):
-        paste(manual[3], *what, ("Drive to restore to: ", name), *replies, result=says)
+    def nothing(name, *replies, says, sid=chosen):
+        paste(manual[3], ("Backup ID: ", sid), ("Drive to restore to: ", name), *replies, result=says)
         zsh.expect("verified: NO")
         paste("echo nothing-asked", result="\nnothing-asked")
-        assert not [path for drive in (c.source, c.spare, plain) for path in drive.glob("Restored-*")]
+        assert not [path for drive in (c.source, c.spare, plain) for path in drive.glob("*-*") if path.name[0] in "RU"]
     # Nothing is restored to a drive that isn't there or isn't encrypted.
     plain = c.volumes.plain if MAC else c.spare
     for name in ("Not Connected", plain.name, c.spare.name + "/inside", ".."):
         nothing(name, says="Not an encrypted external drive: ")
     if not MAC:
         paste("ENCRYPTED=true", result="% ")
+    for wrong in ("", chosen[:7], "0" * 8, c.state_of_test, "x"):
+        nothing(c.spare.name, sid=wrong, says="show exactly one backup with the ID: " + wrong)
     # Without records the person decides. With them, the drive with the originals is refused.
     for reply in ("", "yes", "restore"):
         nothing(c.source.name, (sure, reply), says="Restored and ")
@@ -1010,17 +1182,24 @@ def guide_commands(c):
         paste(manual[3], *what, ("Drive to restore to: ", c.spare.name), (sure, "RESTORE"), restic, result="Summary: Restored")
         zsh.expect("Restored and verified: NO")
         paste("SWAPPED=", result="% ")
-        other, = c.spare.glob("Restored-*")
+        other, = c.spare.glob("*-*")
+        assert other.name.startswith("Unfinished-")
         shutil.rmtree(other)
+        # This drive can't hold two names that differ only in capitals.
+        paste('touch() { command touch "$1" "${1:h}/X"; }; rm() { command rm "$1" "${1:h}/X"; }', result="% ")
+    nothing(c.spare.name, (sure, "RESTORE"), sid=capital, says="This backup needs a case-sensitive drive")
+    if not MAC:
+        paste("unfunction touch rm", result="% ")
     paste(manual[3], *what, ("Drive to restore to: ", c.spare.name), (sure, "RESTORE"), restic, result="Summary: Restored")
     zsh.expect("Restored and verified: yes")
+    zsh.expect("Your files are in ")
     zsh.expect("% ")
     paste("exit", result="% ")
     paste("echo left:$RCLONE_CONFIG_SECRET_TYPE:", result="left::")
     zsh.send(b"exit\n")
     zsh.finish()
-    assert "unread-0" in zsh.seen and "of-" + chosen[:20] in zsh.seen, "the page explains how to see completeness"
-    manual, = c.spare.glob("Restored-*")
+    manual, = c.spare.glob("*-*")
+    assert manual.name.startswith("Restored-20") and f"-{chosen[:8]}-" in manual.name and str(manual) in zsh.seen
     same(c.source, manual)
 
 
@@ -1164,7 +1343,7 @@ class FakeVolumes:
         (self.base / ("." + case.source.name)).write_text(str(uuid.uuid4()).upper())
 
     def remove(self, drive):
-        pass
+        shutil.rmtree(drive, ignore_errors=True)
 
     def close(self):
         pass
@@ -1226,7 +1405,7 @@ SCENARIOS = (interrupted, setup_interrupted, comparing, changed_inventory, inven
              sample_interrupted, interrupted_check, routine, ssh_keys, new_mac, wrong_passwords, attacked, finding,
              damaged, old_records, restore_choices, capitals, lost_mac, drive_replaced, damaged_records,
              typed_from_paper, wrong_answers, protected, guide_commands, few_connections, occupied, earlier_version,
-             cut_off, rewritten, rehearsal)
+             cut_off, rewritten, rehearsal, own_names, dates, forgotten_evidence, everything_lost)
 ONLY = {few_connections: HOSTBRR, earlier_version: HETZNER, rehearsal: HETZNER}
 
 

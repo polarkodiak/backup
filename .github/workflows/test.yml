@@ -17,13 +17,17 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-      - name: Check the documentation
+      - name: Check the documentation, every refusal and every promise
         run: |
           /usr/bin/python3 test/docs.py
           /usr/bin/python3 test/invariants.py
+          /usr/bin/python3 test/refusals.py
+          /usr/bin/python3 test/model.py 90 "$GITHUB_RUN_NUMBER"00000
       - name: Install as the guide says
         # The first step has tried the guide's check of the installer, with right and wrong values.
-        run: sh install.sh --save-downloads
+        run: |
+          sh install.sh --save-downloads
+          sh install.sh --check
       - name: Test the installed program, drives and updates
         env:
           RRBACKUP: /Library/RRBackup/rrbackup
@@ -34,5 +38,5 @@ jobs:
         env:
           RRBACKUP: /Library/RRBackup/rrbackup
         run: |
-          sh install.sh
+          sh install.sh --replace
           /usr/bin/python3 test/scenarios.py

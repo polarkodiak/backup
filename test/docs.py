@@ -1,10 +1,12 @@
-"""Check the guides against the program. With --write, first update the program's SHA-256 in install.sh."""
+"""Check the guides against the program. With --write, first update the SHA-256 values in install.sh."""
 import hashlib
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fixture import b
@@ -15,7 +17,7 @@ DIFFERENT = {
     "README.md": {"How your files are protected", "Step 3. Make the passwords", "Step 5. Set up the online storage",
                   "Step 6. Connect and test", "Step 7. Make the first backup", "Step 8. Prove that you can restore",
                   "Step 9. Keep it working", "Renew the offline copy"},
-    "RECOVERY.md": {"If the online backup is gone", "Lock someone out", "Start a new backup",
+    "RECOVERY.md": {"If the online backup is gone", "Lock someone out", "A sheet or your phone is lost", "Start a new backup",
                     "The online storage is getting full", "No answer", "Login refused", "Other files are in the way",
                     "Server identity", "SSH keys", "Restore without rrbackup"},
 }
@@ -25,13 +27,81 @@ def digest(name):
     return hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
 
 
-def check_program_sum():
+def check_sums():
+    """install.sh holds the SHA-256 of the program and of every page, so that checking it checks them all."""
     path = ROOT / "install.sh"
-    text, count = re.subn(r"(?m)^SUM_RRBACKUP=\S+$", "SUM_RRBACKUP=" + digest("backup.py"), path.read_text())
-    assert count == 1, "install.sh must hold the SHA-256 of backup.py once"
+    text = path.read_text()
+    listed = dict(re.findall(r"(?m)^\$(SUM_\w+) (\S+\.(?:py|md))$", text))
+    pages = {str(page.relative_to(ROOT)) for page in ROOT.rglob("*.md")}
+    assert set(listed.values()) == pages | {"backup.py"}, f"install.sh checks {sorted(listed.values())}"
+    for name, file in listed.items():
+        text, count = re.subn(rf"(?m)^{name}=\S+$", f"{name}={digest(file)}", text)
+        assert count == 1, f"install.sh must hold the SHA-256 of {file} once"
     if "--write" in sys.argv:
         path.write_text(text)
-    assert path.read_text() == text, "The SHA-256 in install.sh is out of date. Run: python3 test/docs.py --write"
+    assert path.read_text() == text, "A SHA-256 in install.sh is out of date. Run: python3 test/docs.py --write"
+
+
+def spellings(value):
+    """Ways to enter a SHA-256 from paper, and whether each one must be accepted."""
+    wrong = value[:-1] + ("0" if value[-1] != "0" else "1")
+    groups = " ".join(value[i:i + 4] for i in range(0, 64, 4))
+    return ((value, True), (f"  {value} ", True), (value.upper(), True), (groups, True), (groups.upper(), True),
+            (wrong, False), (value[:-1], False), (value + "0", False), (groups[:-5], False), ("", False), ("*", False))
+
+
+def check_folder(pages):
+    """A copy of this folder with anything missing, changed or replaced is noticed before it is needed."""
+    with tempfile.TemporaryDirectory() as place:
+        kit = Path(place) / "kit"
+        text = (ROOT / "install.sh").read_text()
+        needed = re.findall(r"(?m)^\$SUM_\w+ (\S+)$", text)
+        for name in needed + ["install.sh"]:
+            (kit / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / name, kit / name)
+        # The real archives are large. test/mac.py checks the folder with them.
+        (kit / "offline").mkdir()
+        for name, file in (("RESTIC", "restic.bz2"), ("RCLONE", "rclone.zip")):
+            (kit / "offline" / file).write_text(name)
+            text = re.sub(rf"(?m)^SUM_{name}_DOWNLOAD=.*$", f"SUM_{name}_DOWNLOAD={hashlib.sha256(name.encode()).hexdigest()}", text)
+            needed.append("offline/" + file)
+        (kit / "install.sh").write_text(text)
+
+        def check(*options):
+            return subprocess.run(["sh", str(kit / "install.sh"), *options], capture_output=True, text=True)
+        assert check("--check").stdout.startswith("FOLDER COMPLETE. ") and not check("--check").returncode, check("--check")
+        for wrong in (("--chek",), ("--check", "x"), ("",)):
+            assert "Unknown option" in check(*wrong).stderr and check(*wrong).returncode == 1, wrong
+        for name in needed:
+            path, aside = kit / name, Path(place) / "aside"
+            path.rename(aside)
+            changes = {"missing": lambda: None, "changed": lambda: path.write_bytes(aside.read_bytes() + b"x"),
+                       "empty": path.touch, "link": lambda: path.symlink_to(aside)}
+            for change, act in changes.items():
+                act()
+                for options in (("--check",),) + (() if name.startswith("offline") else ((), ("--save-downloads",))):
+                    done = check(*options)
+                    assert done.returncode == 1 and f"STOP: {name} is missing or not the expected file" in done.stderr \
+                        and "FOLDER COMPLETE" not in done.stdout, (name, change, options, done)
+                path.unlink(missing_ok=True)
+            aside.rename(path)
+        (kit / "offline").rename(Path(place) / "elsewhere")
+        assert check("--check").returncode == 1
+        (kit / "offline").symlink_to(Path(place) / "elsewhere")
+        assert "Unexpected link" in check("--check").stderr
+        (kit / "offline").unlink()
+        (Path(place) / "elsewhere").rename(kit / "offline")
+        # The command that the guides show for this, on a drive that also holds the kit of another version.
+        value = digest(kit / "install.sh")
+        kit.rename(kit.with_name("rrbackup-" + value[:8]))
+        (Path(place) / "rrbackup-00000000").mkdir()
+        for folder in b.PROVIDERS:
+            command, = [body for _, body in blocks(pages[f"{folder}/README.md"]) if "install.sh --check" in body]
+            for typed, fine in spellings(value):
+                done = subprocess.run(["zsh", "-f"], input=f"{command.replace('/Volumes/Second Copy', place)}{typed}\n".encode(),
+                                      capture_output=True)
+                assert (done.stdout.startswith(b"install.sh: OK\nFOLDER COMPLETE. ") and not done.returncode) == fine, (typed, done)
+                assert fine or b"OK" not in done.stdout, (typed, done)
 
 
 def headings(text):
@@ -104,7 +174,7 @@ def check_provider(folder, provider, pages):
     for title in re.findall(r"'([A-Z][\w ]+)' in\s+\"?\s*\"?RECOVERY", code):
         assert title in headings(recovery), f"{folder}/RECOVERY.md has no section {title}"
     joined = re.sub(r'"\s*\n\s*f?"', "", code)
-    joined = joined.replace("\\n", " ")
+    joined = joined.replace("\\n", " ") + (ROOT / "install.sh").read_text()
     outside = ("command not found", "invalid active", "Operation not permitted", "disk quota exceeded",
                "API rate limit exceeded")
     for row in re.findall(r"^\| (`.*?) \|", recovery, re.M):
@@ -117,32 +187,63 @@ def check_provider(folder, provider, pages):
 
 def check_installer_step(pages):
     """The guide's check accepts only the right value. The guides show none, because it must not come from GitHub."""
-    good = digest("install.sh")
-    wrong = good[:-1] + ("0" if good[-1] != "0" else "1")
-    groups = " ".join(good[i:i + 4] for i in range(0, 64, 4))
-    values = ((good, True), (f"  {good} ", True), (good.upper(), True), (groups, True), (groups.upper(), True),
-              (wrong, False), (good[:-1], False), (good + "0", False), (groups[:-5], False), ("", False), ("*", False))
     for folder in b.PROVIDERS:
         for name in ("README.md", "RECOVERY.md"):
             assert not re.search(r"[0-9a-fA-F]{64}", pages[f"{folder}/{name}"]), f"{folder}/{name} shows a SHA-256"
         commands = [body for _, body in blocks(pages[f"{folder}/README.md"]) if "SHA-256 of the installer" in body]
-        # Before the installation in step 2, and for the copy and the paper in step 8.
-        assert len(commands) == 2 and len(set(commands)) == 1, commands
-        for value, fine in values:
+        # Before the installation in step 2, and for the copy in step 8, which check_folder tries.
+        assert len(commands) == 2 and "--check" not in commands[0] and "--check" in commands[1], commands
+        for value, fine in spellings(digest("install.sh")):
             done = subprocess.run(["zsh", "-f"], input=f"cd {shlex.quote(str(ROOT))}\n{commands[0]}{value}\n".encode(),
                                   capture_output=True)
             assert (done.stdout == b"install.sh: OK\n" and not done.returncode) == fine, (folder, value, done)
 
 
+# Everything that can get lost, or known to someone else, with the section that must say what to do and the words for it.
+LOSSES = {
+    "Access is known": ("Lock someone out", "**Access** password"), "Crypt, Salt or Restic is known": ("Lock someone out", "**Crypt, Salt or Restic:**"),
+    "Drive or Copy is known": ("Lock someone out", "**Drive or Copy:**"),
+    "the FileVault key is known": ("Lock someone out", "fdesetup changerecovery -personal"),
+    "the account's password is known": ("Lock someone out", "hange the password"),
+    "the second factor is known": ("Lock someone out", "If Sheet 2 was stolen or lost,"),
+    "someone has an SSH key": ("Lock someone out", "`NO SSH KEYS`"), "the Mac was stolen unlocked": ("Lock someone out", "while it was unlocked"),
+    "one copy of a sheet is lost": ("A sheet or your phone is lost", "**One copy of Sheet 1 or Sheet 2:**"),
+    "Sheet 1 is lost": ("A sheet or your phone is lost", "**Both copies of Sheet 1:**"),
+    "Sheet 2 is lost": ("A sheet or your phone is lost", "**Both copies of Sheet 2:**"),
+    "the phone is lost": ("A sheet or your phone is lost", "**The phone with the authenticator app:**"),
+    "the inventory's value is lost": ("Inventory does not match", "If you didn't save the value of the last backup"),
+    "the first value is lost": ("Inventory does not match", "`rrbackup start`. It shows the value again"),
+    "the saved inventory is lost": ("Inventory does not match", "If you have no saved inventory"),
+    "the paper record is lost": ("Use a new Mac", "If your record is lost too"), "the Mac is lost": ("Use a new Mac", "`rrbackup-…`"),
+    "the new Mac has another FileVault key": ("Use a new Mac", "new Mac's FileVault recovery key"),
+    "the drive is lost": ("Replace the drive", "`REPLACED`"), "the online backup is gone": ("If the online backup is gone", "[Restore from Second Copy]"),
+    "only Second Copy is left": ("Restore from Second Copy", "`Contents SHA-256`"),
+    "GitHub is gone": ("Use a new Mac", "from `Second Copy`"), "rrbackup is gone": ("Restore without rrbackup", "even if this repository no longer exists"),
+    "the server has a new key": ("Server identity", "`New server identity`"), "the clock is wrong": ("Wrong date", "Date & Time"),
+}
+
+
+def check_losses(pages):
+    for folder, provider in b.PROVIDERS.items():
+        text = {title: "\n".join(lines) for title, lines in sections(pages[f"{folder}/RECOVERY.md"]).items()}
+        for loss, (title, words) in {**LOSSES, **({"Main is known": ("Lock someone out", "new Main password")} if provider.main else {})}.items():
+            assert words in text[title], f"{folder}/RECOVERY.md, {title}: nothing about this case: {loss}"
+        # The first table leads to every section that is a way back, and names every kind of loss.
+        for title in {title for title, _ in LOSSES.values()} - {title for title in text if "### " + title in pages[f"{folder}/RECOVERY.md"]}:
+            assert f"(#{anchor(title)})" in text["Get your files back from " + provider.name] or title == "Restore without rrbackup", title
+
+
 def main():
-    check_program_sum()
+    check_sums()
     pages = {str(path.relative_to(ROOT)): path.read_text() for path in sorted(ROOT.rglob("*.md"))}
     assert len(pages) == 6, sorted(pages)
+    check_folder(pages)
     for name, text in pages.items():
         check_page(name, text, pages)
     for folder, provider in b.PROVIDERS.items():
         check_provider(folder, provider, pages)
     compare_guides()
+    check_losses(pages)
     check_installer_step(pages)
     print("PASS documentation: links, commands, messages, SHA-256 values, server identities and both guides")
 

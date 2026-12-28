@@ -1,6 +1,8 @@
 """Fast tests for conditions that depend on timing, or that a test server can't produce."""
 import contextlib
+import hashlib
 import io
+import itertools
 import json
 import subprocess
 import sys
@@ -133,18 +135,33 @@ class Records(unittest.TestCase):
                 (full, (), (A,), b.MISSING), (full, (), (A, C), b.MISSING), (full, {B["id"]}, (A,), b.MISSING),
                 (full, {C["id"]}, (A, B), b.MISSING), (None, {B["id"]}, (A,), b.MISSING),
                 (full, (), (dict(A, **no_note), B), b.MISSING), (full, (), (A, dict(B, unread=1)), b.MISSING),
-                (dict(full, snapshots=[b.entry(dict(A, **no_note)), b.entry(B)]), (), (A, B), None)):
+                # A note that came later is genuine, but then these records don't prove that it is the first one.
+                (dict(full, snapshots=[b.entry(dict(A, **no_note)), b.entry(B)]), (), (A, B), b.LATER),
+                (dict(full, format=1, snapshots=[dict(id=x["id"], time="", kind="drive") for x in (A, B)]), (), (A, B), b.LATER)):
             with self.subTest(lost=lost, online=[(x["id"][0], x["unread"]) for x in online]), quiet() as out:
                 self.assertIs(b.doubt(Mock(lost=set(lost)), state, rows(*online)), reason)
                 self.assertEqual(out.getvalue().count("WARNING"), reason is b.MISSING)
 
     def test_newest_only_without_doubt(self):
         """Return chooses the newest backup only if the list online is exactly the one in the records."""
-        for reason in (None, b.UNKNOWN, b.NO_RECORDS, b.MISSING):
+        for reason in (None, b.UNKNOWN, b.LATER, b.NO_RECORDS, b.MISSING):
             with self.subTest(reason=reason), patch("builtins.input", side_effect=["", EOFError]), quiet() as out:
                 self.assertRaises(b.Stop if reason else EOFError, b.choose_and_restore, Mock(), rows(A, B), None, reason)
                 self.assertEqual("You chose: Backup 2 " in out.getvalue(), not reason)
                 self.assertIn(reason or "You chose", out.getvalue())
+
+    def test_names(self):
+        """Every name looks different, can be typed, and means only itself."""
+        names = ["/" + "".join(pair) for pair in itertools.product(("a", " ", "?", "*", "\\", "\n", "u", "0", "\u202f", "\u202e",
+                                                                    "\U0001f600", "\U000e0001", "[", "\x7f", "\ue000"), repeat=3)]
+        names += ["/\\x0a", "/\\u000a", "/\\\\u000a", "/\\U0010ffff", "/caf\u00e9", "/cafe\u0301", "/end ", "/end  ", "/end\\ "]
+        spelled = list(map(b.spelled, names))
+        self.assertEqual(len(set(spelled)), len(set(names)))
+        self.assertEqual(list(map(b.unspelled, spelled)), names)
+        for text in spelled:
+            self.assertEqual((text, text.isprintable()), (text.strip(), True))
+        for wrong in ("/a\\b", "/a\\", "/\\u12", "/\\n", "/\\U00110000"):
+            self.assertRaises(b.Stop, b.unspelled, wrong)
 
     def test_gaps(self):
         box = Mock()
@@ -169,7 +186,7 @@ class Comparison(unittest.TestCase):
             (one / "._text").write_bytes(b"\0\5\x16\7 tags")
 
             def missing(top=True, foreign=True):
-                done = dict(files=0, bytes=0, next=1e20, companions=0, foreign=foreign)
+                done = dict(files=0, bytes=0, next=1e20, companions=0, foreign=foreign, value=hashlib.sha256())
                 return {path.name for _, path in b.differences(one, two, done, top)}, done["companions"]
             self.assertEqual(missing(), (set(), 1))
             self.assertEqual(missing(top=False), ({".Trashes"}, 1))

@@ -51,7 +51,7 @@ Do the steps in order and finish each one before starting the next. If you see s
 
 3. Get the program:
    - **For the first installation and for every new version:** if Downloads already holds a folder or ZIP named `backup-main`, move it to the Trash. Then open [this repository's main page](https://github.com/polarkodiak/backup) in your browser. Click **Code**, then **Download ZIP**. In Downloads, double-click the ZIP if there is no folder named `backup-main` yet.
-   - **To install the same version again,** for example on a new Mac: don't download it, because a new download can be a newer version with a different SHA-256. Copy the `backup-main` folder from `Second Copy` to Downloads. If you haven't done step 8 yet, use the folder that is still in Downloads.
+   - **To install the same version again,** for example on a new Mac: don't download it, because a new download can be a newer version with a different SHA-256. If Downloads already holds a folder named `backup-main`, move it to the Trash. Copy the folder `rrbackup-…` from `Second Copy` to Downloads and rename the copy to `backup-main`. If there are several, take the one whose name ends with the first eight characters of the last SHA-256 on Sheet 2. If you haven't done step 8 yet, use the folder that is still in Downloads.
 
 4. Go to that folder. If macOS asks whether Terminal may access Downloads, click **Allow**.
 
@@ -71,7 +71,7 @@ Do the steps in order and finish each one before starting the next. If you see s
 
    The answer must be exactly `install.sh: OK`. If it isn't, enter the value once more, in case of a typing mistake. If it still isn't, **install nothing**, delete this folder and ask whoever gave you the value.
 
-   Don't install without this check. This page shows no value, because someone who takes over the GitHub account could change the program and this page together.
+   Don't install without this check. This page shows no value, because someone who takes over the GitHub account could change the program and this page together. The value covers the whole folder: `install.sh` holds the SHA-256 of the program, of both tools and of these guides, and stops if any of them is different.
 
 6. Install. Type your Mac login password when asked. Nothing appears as you type.
 
@@ -79,7 +79,7 @@ Do the steps in order and finish each one before starting the next. If you see s
    sh install.sh --save-downloads
    ```
 
-   Wait for `INSTALLED`. The installer downloads restic and rclone from their publishers and compares each one with a known SHA-256 before using it. It keeps both downloads in a new folder named `offline`, so that you can install again without the internet.
+   Wait for `INSTALLED`. The installer downloads restic and rclone from their publishers and compares each one with a known SHA-256 before using it. It keeps both downloads in a new folder named `offline`, so that you can install again without the internet. If it says `Keeping restic` or `Keeping rclone`, a newer version is installed already. That's fine.
 
 7. Close the Terminal window and open a new one. This must show a list of commands:
 
@@ -112,7 +112,7 @@ Do this alone, with no screen sharing, and not in view of a camera.
 
    The letters i, l, o and u are never used after the first hyphen. So `0` is always zero and `1` is always one.
 
-4. If you want to paste passwords for everyday backups, also save them in your password manager now, except **Copy**, which you need only every three months. A password manager that syncs is only as strong as its own master password. To stay at 256 bits throughout, use only the paper.
+4. If you want to paste passwords for everyday backups, also save them in your password manager now, except **Copy**, which you need only every three months. A password manager that syncs is only as strong as its own master password. If nothing weaker than these passwords should stand between anyone and your files, keep them only on paper.
 5. Compare every sheet with the screen once more. Then press Return to erase the screen.
 6. Add the FileVault recovery key from step 1 to both copies of Sheet 1.
 
@@ -203,7 +203,7 @@ Never use the Storage Box over FTP. It would send the password without encryptio
 
    If a password is refused, or Hetzner refuses the login, compare both copies of the sheet and correct the wrong one. If neither works, press **Control-C** and run `rrbackup passwords` again. Copy only the password you need from the new set and cross out the old one. For Access, also set the new one at Hetzner with **Reset Password** for the sub-account. Then run `rrbackup start` again. This is safe now, because nothing is backed up yet.
 
-4. Wait for `SETUP COMPLETE`. rrbackup has now encrypted a test file, uploaded it, downloaded it, decrypted it and compared it. It has also confirmed both encryption layers on every stored file. Your own files are not backed up yet. [Save your inventory](#save-your-inventory) now.
+4. Wait for `SETUP COMPLETE`. rrbackup has now encrypted a test file, uploaded it, downloaded it, decrypted it and compared it. It has also confirmed both encryption layers on every stored file. Your own files are not backed up yet. [Save your inventory](#save-your-inventory) now. If you lose its value before your first backup, `rrbackup start` shows it again.
 
 ### Save your inventory
 
@@ -266,7 +266,7 @@ A backup counts only once you have restored it. Until the end of this step, don'
    - Press Return for the newest backup and Return again for everything.
    - Type `Second Copy` as the drive to restore to.
 
-3. Wait for `RESTORE COMPLETE`. The last line shows the new folder, for example `/Volumes/Second Copy/Restored-ab12cd34`.
+3. Wait for `RESTORE COMPLETE`. The last line shows the new folder, for example `/Volumes/Second Copy/Restored-2026-12-25-1530-ab12cd34`. Its name holds the date and the ID of the backup. If a restore is interrupted, the name starts with `Unfinished-` instead. Never use such a folder. Run the restore again.
 4. Eject `Second Copy`, connect it again and unlock it. Also connect the drive you back up. Then compare every file:
 
    ```sh
@@ -274,9 +274,13 @@ A backup counts only once you have restored it. Until the end of this step, don'
    ```
 
    - For the originals, type the name of the drive you back up.
-   - For the copy, type `Second Copy/` and the folder's name, for example `Second Copy/Restored-ab12cd34`.
+   - For the copy, type `Second Copy/` and the folder's name, for example `Second Copy/Restored-2026-12-25-1530-ab12cd34`.
 
-5. Wait for `SAME`. The line above it confirms that the copy is on a different physical drive and that both drives are encrypted. If it says `DIFFERENT`, see [The copy is different](RECOVERY.md#the-copy-is-different). If it stops before comparing, see [Not an offline copy](RECOVERY.md#not-an-offline-copy). Then open some files of every kind in the new folder, and a photo library if you have one.
+5. Wait for `OFFLINE COPY VERIFIED`. It means that every file is the same as on your drive, that the copy is on a different physical drive and that both drives are encrypted. The folder now has a name that starts with `Verified-`.
+   - Copy the line below that message into your paper record. After a loss, it tells you which folder to use.
+   - Save the value after `Contents SHA-256` where you save your inventory values. It proves later that nothing in this folder has changed.
+   - If it says `DIFFERENT`, see [The copy is different](RECOVERY.md#the-copy-is-different). If it stops before comparing, see [Not an offline copy](RECOVERY.md#not-an-offline-copy).
+   - Then open some files of every kind in the folder on your own drive, and a photo library if you have one. Don't open those on `Second Copy`: some apps change a file when they open it.
 6. If your own drive was already encrypted before you started, give it the new password now. In Disk Utility, click its name and choose **File > Change Password**. Enter the old password, then **Drive** from Sheet 1, exactly as written. Eject the drive, connect it again and unlock it from paper. If that fails, your files are safe on `Second Copy` and at Hetzner.
 7. Wait until the next day. In Hetzner Console under **Snapshots**, check that an automatic snapshot exists. Then rehearse the worst case, in which someone deleted the backup. This is only practice, so leave automatic snapshots on.
 
@@ -288,22 +292,18 @@ A backup counts only once you have restored it. Until the end of this step, don'
    - Type **Main**, Crypt, Salt and Restic from paper.
    - Choose the newest Hetzner snapshot, then the newest backup.
    - For the path, enter one small folder, for example `/Trips`.
-   - Restore to `Second Copy` and wait for `RESTORE COMPLETE`.
+   - For the drive, type `THIS MAC` and wait for `RESTORE COMPLETE`. The new folder is in your home folder. Its name starts with `Part-`, because it holds only a part of the backup. Look at the files, then delete that folder.
 
 8. Prepare for a new Mac, so that you can install rrbackup even without GitHub:
-   - In Finder, copy the `backup-main` folder from Downloads to `Second Copy`, including its `offline` folder.
-   - On both copies of Sheet 2, write `Installer` and the SHA-256 that you used in step 2, in groups of four characters. It isn't secret.
-   - Now check the folder on `Second Copy` with the value on paper. Run these one at a time:
+   - In Finder, copy the `backup-main` folder from Downloads to `Second Copy`, including its `offline` folder. Rename the copy to `rrbackup-` and the first eight characters of the installer's SHA-256, for example `rrbackup-1a2b3c4d`.
+   - On both copies of Sheet 2, write `Installer`, today's date and the SHA-256 that you used in step 2, in groups of four characters. It isn't secret.
+   - Eject `Second Copy`, connect it again and unlock it. Then check the folder with the value on paper:
 
    ```sh
-   cd "/Volumes/Second Copy/backup-main"
+   read -r "SUM?SHA-256 of the installer: "; SUM=${(L)SUM// /}; (cd "/Volumes/Second Copy/rrbackup-${SUM:0:8}" && echo "$SUM  install.sh" | shasum -a 256 -c && sh install.sh --check)
    ```
 
-   ```sh
-   read -r "SUM?SHA-256 of the installer: "; echo "${SUM// /}  install.sh" | shasum -a 256 -c
-   ```
-
-   Type the value from Sheet 2. Then run the second command again and type it from the other copy of Sheet 2. The answer must be `install.sh: OK` both times. If it isn't, compare the paper with the value you used in step 2.
+   Type the value from Sheet 2. Then run the command again and type it from the other copy of Sheet 2. Both times, the answer must be `install.sh: OK` and then `FOLDER COMPLETE`. If `install.sh` isn't `OK`, or if there is no such folder, compare the paper with the value you used in step 2 and with the folder's name. If another file is missing or changed, copy the folder again.
 
    Close the Terminal window, because it keeps `Second Copy` in use. Then eject and unplug `Second Copy`. It is now your offline copy. Keep it in another building if you can. A Mac that has never had Apple's command line tools still needs the internet once to get them.
 9. Put each sheet in its own envelope and hide or lock them away:
@@ -331,12 +331,12 @@ Back up from one Mac at a time. If a backup has disappeared or anything looks wr
 
 The older copies stay. Never delete one to make space for a new one.
 
-1. Run `rrbackup backup` and wait for `BACKUP COMPLETE`.
+1. Run `rrbackup backup` and wait for `BACKUP COMPLETE`. Copy the `Backup` line into your record and [save your inventory](#save-your-inventory).
 2. Run `rrbackup check`, enter the last inventory value you saved and wait for `FULL CHECK COMPLETE`. `CHECK FINISHED IN SEVERAL RUNS` is not enough here, because parts read earlier may have changed since.
 3. Connect and unlock `Second Copy`. If it has too little space for another full copy, stop. Use a larger empty drive, or an additional one, [erased and encrypted](#erase-a-drive-and-encrypt-it) with the **Copy** password.
-4. Restore everything and compare it, as in points 2 to 5 of [step 8](#step-8-prove-that-you-can-restore). You need `RESTORE COMPLETE` and then `SAME`.
-5. Open several files of every kind in the new folder, old ones and new ones. `SAME` means that the copy matches your drive. It can't tell whether the files on your drive are still good.
-6. Keep every older `Restored-…` folder. They hold older versions of your files, and files that you have deleted since. When the drive is full, use an additional one, [erased and encrypted](#erase-a-drive-and-encrypt-it) with the **Copy** password. If you delete an older folder, what existed only there is then only at Hetzner, and nothing brings it back if Hetzner loses it. No step in this guide can tell you whether you still need it.
+4. Restore everything and compare it, as in points 2 to 5 of [step 8](#step-8-prove-that-you-can-restore). You need `RESTORE COMPLETE` and then `OFFLINE COPY VERIFIED`. Write down the new line and save the new value.
+5. Open several files of every kind on the drive you back up, old ones and new ones. The comparison proves that the copy matches your drive. It can't tell whether the files on your drive are still good.
+6. Keep every older `Verified-…` folder, and every `Restored-…` folder that an earlier version of rrbackup made. They hold older versions of your files, and files that you have deleted since. When the drive is full, use an additional one, [erased and encrypted](#erase-a-drive-and-encrypt-it) with the **Copy** password. If you delete an older folder, what existed only there is then only at Hetzner, and nothing brings it back if Hetzner loses it. No step in this guide can tell you whether you still need it.
 
    A file that you made and deleted again between two offline copies is in neither of them. It is only at Hetzner. If that matters to you, renew the offline copy more often.
 7. Eject and unplug the drive.
@@ -357,10 +357,10 @@ sudo /Library/RRBackup/tools/rclone selfupdate
 rrbackup list
 ```
 
-To update rrbackup itself, repeat [step 2](#step-2-install-rrbackup) with a new download and the SHA-256 of the new version. Afterwards, repeat point 8 of [step 8](#step-8-prove-that-you-can-restore): replace the `backup-main` folder on `Second Copy`, and on both copies of Sheet 2 cross out the old SHA-256 and write the new one. The update also puts back the restic and rclone versions listed in the installer, so run the commands above afterwards. Your records and your backup stay as they are. Don't run `rrbackup start` again.
+To update rrbackup itself, repeat [step 2](#step-2-install-rrbackup) with a new download and the SHA-256 of the new version. Then repeat point 8 of [step 8](#step-8-prove-that-you-can-restore). The new version gets a folder of its own on `Second Copy`, and its SHA-256 goes below the old one on both copies of Sheet 2. Keep the old folder and the old value until the new folder has passed that check. Only then cross out the old value and delete the old folder, which is named `backup-main` if an earlier version of this guide made it. Your records and your backup stay as they are. Don't run `rrbackup start` again.
 
 ### What is not backed up
 
-- Top-level folders that macOS manages: `.Spotlight-V100`, `.Trashes`, `.fseventsd`, `.TemporaryItems` and `.DocumentRevisions-V100`.
+- Top-level folders that macOS manages: `.Spotlight-V100`, `.Trashes`, `.fseventsd`, `.TemporaryItems` and `.DocumentRevisions-V100`. A file or link with one of these names is yours, so it is backed up.
 - Creation dates, the Finder's Locked setting and access control lists. File contents, folders, modification dates and Finder tags are kept.
 - Files on other drives, and files that exist only in iCloud or another cloud service.

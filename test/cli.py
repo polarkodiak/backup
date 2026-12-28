@@ -1,7 +1,9 @@
 """Run rrbackup against the local test server. Everything else is the real program."""
+import datetime
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import zlib
 
 from fixture import MAC, TOOLS, b
@@ -26,7 +28,14 @@ if MAC and config.get("separate"):
     b.physical_drives = lambda volume: {str(volume)}
 if config.get("hidden_keys"):
     # The test server shows a folder without read permission as empty. A real OpenSSH server refuses to list it.
-    b.Box.login_keys = lambda box, folder="": None
+    b.Box.login_keys = lambda box, folder="", listed=False: None
+if config.get("clock"):
+    # Only rrbackup sees the wrong date. restic keeps using the real one, unless it is told otherwise.
+    class Clock(datetime.datetime):
+        @classmethod
+        def now(cls, zone=None):
+            return datetime.datetime.now(zone) + datetime.timedelta(days=config["clock"])
+    b.datetime = SimpleNamespace(datetime=Clock, timedelta=datetime.timedelta, timezone=datetime.timezone, date=datetime.date)
 if config.get("filevault") is not None:
     b.filevault_on = lambda: config["filevault"]
 if not MAC:

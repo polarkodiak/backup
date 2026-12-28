@@ -1,0 +1,815 @@
+"""A lie detector. A made-up person, attacker and faulty Mac use rrbackup in random order. After every command, an
+independent check compares what rrbackup said with what really happened.
+
+The program is the real one. Only what it starts is simulated: restic, rclone and the Mac's own tools. That makes
+thousands of commands possible in a minute, in combinations that nobody would think of writing down.
+scenarios.py runs the real tools."""
+import collections
+import contextlib
+import datetime
+import fnmatch
+import io
+import json
+import os
+from pathlib import Path
+import random
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+from types import SimpleNamespace
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fixture import b
+
+HETZNER, HOSTBRR = b.PROVIDERS["hetzner"], b.PROVIDERS["hostbrr"]
+ZONES = ("UTC", "America/Denver", "Europe/Berlin", "Asia/Kolkata", "Pacific/Auckland")
+# Names that are easily mistaken for each other, or that mean something to a program.
+ODD = ("a[1].txt", "a1.txt", "b*.txt", "bb.txt", "c?.txt", "d\\e.txt", "de.txt", "f\\x20", "f ", "f", "new\nline", "new?line",
+       "new\\x0aline", "h\u202fi", "h i", "h\u00a0i", "e\u0301.txt", "$HOME", "{x,y}.txt", "**", "-r", "!z", "z", "~", "#q",
+       "A.TXT", "a.txt", "\u202egnp.exe", "tab\there", "tab?here", "\U0001f468\u200d\U0001f469", " lead", "lead")
+
+
+# What rrbackup promises. The tests count how often each one was really checked.
+PROMISE = ("BACKUP COMPLETE|INCOMPLETE\\.|RESTORE COMPLETE|MAY BE MISSING|FULL CHECK COMPLETE|SETUP COMPLETE|INVENTORY SAVED|RECONNECTED|"
+           "SAME\\.|DIFFERENT\\.|OFFLINE COPY VERIFIED|Every backup in the inventory is there|continues the backup|You chose|"
+           "WARNING|STOP")
+PROMISES = collections.Counter()
+
+
+class Lie(AssertionError):
+    pass
+
+
+class Interrupted(KeyboardInterrupt):
+    pass
+
+
+def truth(condition, message):
+    if not condition:
+        raise Lie(message)
+
+
+def tree(path, managed=True):
+    """Everything in a folder with its contents. Folders that macOS manages at the top of a drive don't count."""
+    found = {}
+    for folder, folders, files in os.walk(path):
+        place = Path(folder)
+        if managed and place == Path(path):
+            folders[:] = [name for name in folders if name not in b.SKIPPED or (place / name).is_symlink()]
+        for name in folders + files:
+            item = place / name
+            found[str(item.relative_to(path))] = ("link", os.readlink(item)) if item.is_symlink() else \
+                ("dir", "") if item.is_dir() else ("file", item.read_bytes().decode("latin-1"))
+    return found
+
+
+class Online:
+    """What the provider stores, and everything that ever happened there."""
+
+    def __init__(self):
+        self.repository, self.rows, self.damaged, self.empty = os.urandom(32).hex(), {}, set(), True
+        self.packs, self.ssh, self.names, self.starts = [], {}, ["x/0", "x/1", "x/2"], b"RCLONE\0\0" * 3
+        self.ever = []  # Every backup of the drive, in the order in which they were really made.
+
+    def add(self, row, files):
+        sid = os.urandom(32).hex()
+        self.rows[sid] = dict(row, id=sid, files=files)
+        if "drive" in row["tags"]:
+            self.ever.append(sid)
+        return sid
+
+    def drives(self):
+        return [sid for sid in self.ever if sid in self.rows]
+
+    def notes(self, sid):
+        return [other for other, row in self.rows.items() if "of-" + sid in row["tags"]]
+
+    def note(self, sid):
+        found = self.notes(sid)
+        if len(found) != 1:
+            return None, None
+        return found[0], int(next(tag for tag in self.rows[found[0]]["tags"] if tag.startswith("unread-"))[7:])
+
+
+class Mac:
+    def __init__(self, base, name):
+        self.root = base / name / ".rrbackup"
+        self.root.mkdir(parents=True, mode=0o700)
+        self.name, self.values, self.inventories, self.forgot = name, [], [], False
+
+    def state(self):
+        try:
+            return json.loads((self.root / "state.json").read_text())
+        except (OSError, ValueError):
+            return None
+
+    def known(self):
+        return {item["id"]: (item.get("status_id"), item.get("unread")) for item in (self.state() or {}).get("snapshots", ())}
+
+
+class World:
+    def __init__(self, seed, base):
+        self.random, self.log, self.base = random.Random(seed), [], Path(base).resolve()
+        self.volumes = self.base / "Volumes"
+        self.provider = self.random.choice((HETZNER, HOSTBRR))
+        self.login = "u123456-sub1" if self.provider is HETZNER else "abcd1234"
+        self.pw = {name: b.new_password(name) for name in b.NAMES}
+        self.online = Online()
+        self.clock = datetime.datetime(2026, 12, 25, 12, tzinfo=datetime.timezone.utc)
+        self.ids, self.unreadable = {}, set()
+        for name in ("Photos", "Spare", "Records"):
+            self.drive(name)
+        self.source, self.spare = self.volumes / "Photos", self.volumes / "Spare"
+        self.fill()
+        self.macs = [Mac(self.base, "mac0")]
+        self.paper = {}  # The line the person wrote down for each backup.
+        self.steps, self.stop_at, self.answers = 0, None, {}
+        self.offered, self.tampered, self.failing, self.careful, self.declined = None, False, False, True, False
+        self.snapshots = {}  # What Hetzner's own read-only snapshots hold.
+        self.meanwhile, self.asked = {}, {}  # What happens right after a program, or while the person reads a question.
+
+    def drive(self, name):
+        (self.volumes / name).mkdir(parents=True)
+        self.ids[name] = os.urandom(8).hex()
+
+    def fill(self):
+        (self.source / "Trips").mkdir(exist_ok=True)
+        (self.source / "Trips/one.txt").write_text("one")
+        (self.source / "two.txt").write_text("two")
+        (self.source / ".Trashes").mkdir(exist_ok=True)
+        (self.source / ".Trashes/old").write_text("deleted")
+
+    # The programs that rrbackup starts ------------------------------------------------
+
+    def step(self):
+        """Every point at which a run can be cut off."""
+        self.steps += 1
+        if self.steps == self.stop_at and not self.failing:
+            raise Interrupted
+
+    def fails(self):
+        """Whether the connection drops just now, so that the program that was started ends with an error."""
+        return self.failing and self.stop_at and abs(self.steps - self.stop_at) < 2
+
+    def run(self, command, env=None, data=b"", input=None, check=False, capture_output=False):
+        self.step()
+        status, out, error = (1, b"", b"connection lost") if self.fails() else self.program(command, env)
+        self.step()
+        if check and status:
+            raise subprocess.CalledProcessError(status, command, out, error)
+        return SimpleNamespace(stdout=out, stderr=error, returncode=status)
+
+    def popen(self, command, env=None, **options):
+        self.step()
+        status, out, error = (1, b"", b"connection lost") if self.fails() else self.program(command, env)
+        self.step()
+        return SimpleNamespace(stdin=io.BytesIO(), stdout=io.BytesIO(out), stderr=io.BytesIO(error),
+                               wait=lambda: status, kill=lambda: None)
+
+    def program(self, command, env):
+        online, place = self.online, env.get("RCLONE_CONFIG_SECRET_REMOTE", "")
+        for name, kept in self.snapshots.items():
+            if f"{b.BOX_SNAPSHOTS}/{name}/{b.FOLDER}/" in place:
+                self.online = kept
+        try:
+            result = self.start(command)
+        finally:
+            self.online = online
+        for word in [word for word in self.meanwhile if word in command]:
+            self.meanwhile.pop(word)()
+        return result
+
+    def start(self, command):
+        name, args = Path(command[0]).name, list(command[1:])
+        if name == "ssh-keyscan":
+            return 0, b"", b""
+        if name == "rclone":
+            return self.rclone(args)
+        assert name == "restic", command
+        if args == ["version"]:
+            return 0, b"restic 0.20.0 compiled with go\n", b""
+        while args[0].startswith("-"):
+            args = args[2:]
+        return self.restic(*args)
+
+    def rclone(self, args):
+        if args[0] == "version":
+            return 0, b"rclone v1.76.1\n", b""
+        if args[0] == "obscure":
+            return 0, b"hidden\n", b""
+        if args[0] == "cat":
+            return 0, self.online.starts, b""
+        if args[0] == "moveto":
+            folder, _, name = args[2][len("storage:"):].partition(".ssh/")
+            self.online.ssh[folder].remove(name)
+            return 0, b"", b""
+        assert args[0] == "lsjson", args
+        place, ssh = args[1], self.online.ssh
+        if place.endswith(".ssh"):
+            found = ssh.get(place[len("storage:"):-len(".ssh")])
+            if found is None or found == "unreadable":
+                return 1 if found else 3, b"", b"no"
+            return 0, json.dumps([dict(Name=name, Path=name, IsDir=False) for name in found]).encode(), b""
+        if place.endswith(b.BOX_SNAPSHOTS):
+            return (0, json.dumps([dict(Name=name) for name in self.snapshots]).encode(), b"") if self.snapshots else (3, b"", b"no")
+        if "-R" in args:
+            return 0, json.dumps([dict(Path=name, Name=name.split("/")[-1], IsDir=False) for name in self.online.names]).encode(), b""
+        top = [dict(Name=".ssh", Path=".ssh", IsDir=True)] * ("" in ssh and place == "storage:")
+        if self.online.empty and not (top or place == "storage:"):
+            return 3, b"", b"not found"
+        inside = [] if self.online.empty else [dict(Name=name, Path=name, IsDir=True) for name in ("backup", b.FOLDER)[:1 + ssh.get("main", 0)]]
+        return 0, json.dumps(top + inside).encode(), b""
+
+    def restic(self, command, *args):
+        args, online = list(args), self.online
+        if command == "init":
+            online.empty = False
+            return 0, b"", b""
+        if online.empty:
+            return 10, b"", b"no repository"
+        if command == "cat":
+            return 0, json.dumps(dict(id=online.repository)).encode(), b""
+        if command == "snapshots":
+            rows = [{key: value for key, value in row.items() if key != "files"} for row in online.rows.values()]
+            return 0, json.dumps(rows).encode(), b""
+        if command == "list":
+            return 0, "\n".join([*online.rows, *online.packs]).encode(), b""
+        if command == "check":
+            return (1, b"", b"damaged") if online.damaged else (0, b"", b"")
+        if command == "backup":
+            return self.store(args)
+        if command == "find":
+            return self.search(args[args.index("--") + 1:])
+        if command == "ls":
+            return self.listing([arg for arg in args if not arg.startswith("--")])
+        assert command == "restore", command
+        return self.bring_back(args)
+
+    def store(self, args):
+        options = {name: [args[i + 1] for i, arg in enumerate(args) if arg == name] for name in ("--tag", "--exclude", "--host", "--time")}
+        source, files, errors = Path(args[-1]), {}, b""
+        if source.is_file():
+            files = {str(source): ("file", source.read_bytes().decode("latin-1"))}
+        else:
+            for name, item in tree(source, managed=False).items():
+                path = str(source / name)
+                if any(path == skipped or path.startswith(skipped + "/") for skipped in options["--exclude"]):
+                    continue
+                if name in self.unreadable:
+                    errors += json.dumps(dict(message_type="error", during="archival", item=path,
+                                              error=dict(message="denied"))).encode() + b"\n"
+                    continue
+                files[path] = item
+        self.clock += datetime.timedelta(seconds=1)
+        count = sum(kind != "dir" for kind, _ in files.values())
+        summary = dict(total_files_processed=count, total_bytes_processed=count, files_new=count, files_changed=0, data_added=1)
+        # restic takes a date in the Mac's time zone, and stores each date together with its zone.
+        when = datetime.datetime.fromisoformat(options["--time"][0]) if options["--time"] else self.clock
+        sid = self.online.add(dict(time=when.astimezone().isoformat(timespec="microseconds"), hostname=options["--host"][0],
+                                   paths=[str(source)], tags=options["--tag"], summary=summary), files)
+        answer = dict(summary, message_type="summary", snapshot_id=sid)
+        return 3 if errors else 0, json.dumps(answer).encode() + b"\n", errors
+
+    def search(self, patterns):
+        def translate(pattern):
+            """restic escapes with a backslash. Python writes a literal character as [x]."""
+            return re.sub(r"\\(.)", lambda m: f"[{m[1]}]" if m[1] in "*?[" else m[1], pattern).lower()
+        groups = []
+        for sid, row in self.online.rows.items():
+            found = [dict(path=path) for path in row["files"]
+                     if any(fnmatch.fnmatchcase(path.rsplit("/", 1)[1].lower(), translate(p)) for p in patterns)]
+            if found:
+                groups.append(dict(snapshot=sid, matches=found))
+        return 0, json.dumps(groups).encode(), b""
+
+    def listing(self, args):
+        sid, places = args[0], args[1:]
+        lines = [json.dumps(dict(struct_type="snapshot", id=sid))]
+        for path, (kind, body) in self.online.rows[sid]["files"].items():
+            if any(path == place or path.rsplit("/", 1)[0] == place for place in places):
+                lines.append(json.dumps(dict(struct_type="node", message_type="node", path=path, name=path.rsplit("/", 1)[1],
+                                             type={"link": "symlink"}.get(kind, kind), size=len(body), mtime="2026-01-01T00:00:00Z")))
+        return 0, "\n".join(lines).encode(), b""
+
+    def bring_back(self, args):
+        sid, _, root = args[0].partition(":")
+        target = Path(args[args.index("--target") + 1])
+        wanted = args[args.index("--include") + 1] if "--include" in args else None
+        exact = re.sub(r"\\(.)", r"\1", wanted) if wanted else ""
+        files = {path[len(root):]: item for path, item in self.online.rows[sid]["files"].items() if path.startswith(root + "/")}
+        for path, (kind, body) in sorted(files.items()):
+            if wanted and path != exact and not path.startswith(exact + "/"):
+                continue
+            place = target / path[1:]
+            place.parent.mkdir(parents=True, exist_ok=True)
+            if kind == "dir":
+                place.mkdir(exist_ok=True)
+            elif kind == "link":
+                place.symlink_to(body)
+            else:
+                place.write_bytes(b"garbage" if self.online.damaged else body.encode("latin-1"))
+            self.step()
+        return (1, b"", b"damaged") if self.online.damaged else (0, b"", b"")
+
+    # The person ----------------------------------------------------------------------
+
+    def answer(self, prompt):
+        self.log.append("  ? " + prompt)
+        for word in [word for word in self.asked if word in prompt]:
+            self.asked.pop(word)()
+        if not self.careful and re.search("press Return to stop: $|^Type NEW to", prompt) and self.random.random() < .1:
+            self.declined = True
+            self.log.append("  > (no)")
+            return self.random.choice(("", "no", "n", "yes", "y"))
+        for part, reply in self.answers.items():
+            if part in prompt:
+                if part == "the newest: " and not reply:
+                    self.offered = True
+                self.log.append("  > " + str(reply))
+                return reply
+        raise Lie("rrbackup asked something unexpected: " + prompt)
+
+    def command(self, mac, text, stop_at=None, **answers):
+        """Run one command on one Mac. Returns its output, its status and whether it was cut off."""
+        first = {"or HostBrr? ": self.provider.name, "like u123456-sub1: ": self.login, "like abcd1234: ": self.login,
+                 "back up: ": "Photos", "from now on: ": "Photos", "to continue: ": "NEW", "the newest: ": "",
+                 "for everything: ": "", "own disk: ": "Spare", "for mac-drive: ": "", "before the problem: ": "1", "you saved: ": "", "such as Records: ": "Records"}
+        names = {"value": "you saved: ", "just_saved": "you just saved: ", "with_it": "saved with it: ", "mine": "if you made them",
+                 "number": "number you want: ", "path": "for everything: ", "newest": "the newest: ", "file": "inventory file: ",
+                 "matches": "MATCHES", "right": "Type RIGHT", "replaced": "REPLACED", "one": "the originals: ", "two": "the copy: ", "adopt": "ADOPT",
+                 "pattern": "as in *.jpg: ", "where": "or HostBrr? ", "new": "to continue: ", "target": "own disk: ",
+                 "records": "such as Records: ", "main": "like u123456: ", "folder": "for mac-drive: ", "snapshot": "before the problem: ",
+                 "other": "Type OTHER", "disable": "Type DISABLE"}
+        if "drive" in answers:
+            first.update({"back up: ": answers["drive"], "from now on: ": answers.pop("drive")})
+        if "login" in answers:
+            first.update({"like u123456-sub1: ": answers["login"], "like abcd1234: ": answers.pop("login")})
+        self.answers = dict(first, **{names[key]: value for key, value in answers.items()})
+        self.steps, self.stop_at, self.offered, self.declined = 0, stop_at, False, False
+        self.failing = bool(stop_at) and self.random.random() < .4
+        what = "connection lost" if self.failing else "cut off"
+        self.log.append(f"{mac.name}: rrbackup {text}" + (f"  ({what} at step {stop_at})" if stop_at else ""))
+        seen, cut = io.StringIO(), False
+        write = b.__dict__["write_private"]
+
+        def guarded(path, data):
+            self.step()
+            write(path, data)
+            self.step()
+        moments = SimpleNamespace(**{name: getattr(datetime, name) for name in ("timedelta", "timezone", "date")},
+                                  datetime=type("Clock", (datetime.datetime,), dict(now=staticmethod(
+                                      lambda zone=None: self.clock.astimezone(zone).replace(tzinfo=zone)))))
+        fake = SimpleNamespace(run=self.run, Popen=self.popen, PIPE=-1, DEVNULL=-3, CalledProcessError=subprocess.CalledProcessError)
+        status = 0
+        with patch.object(b, "ROOT", mac.root), patch.object(b, "subprocess", fake), patch.object(b, "write_private", guarded), \
+             patch.object(b, "datetime", moments), \
+             patch.object(b, "input", self.answer, create=True), patch.object(sys, "argv", ["rrbackup", *text.split()]), \
+             patch.object(b.getpass, "getpass", lambda prompt: self.pw[prompt.split()[0]]), \
+             contextlib.redirect_stdout(seen), contextlib.redirect_stderr(seen):
+            try:
+                b.main()
+            except SystemExit as error:
+                status = error.code if isinstance(error.code, int) else 1
+                if isinstance(error.code, str):
+                    seen.write(error.code)
+            cut = stop_at is not None and self.steps >= stop_at
+        self.stop_at, output = None, seen.getvalue()
+        self.log.append("  | " + output.strip().replace("\n", "\n  | "))
+        value = re.findall(r"^Inventory SHA-256: ([0-9a-f]{64})$", output, re.M)
+        if value:
+            mac.values.append(value[-1])
+        truth("something unexpected happened" not in output, "The program failed by itself")
+        return output, status, cut
+
+
+@contextlib.contextmanager
+def simulated(world):
+    """The parts of macOS that rrbackup asks."""
+    def describe(path):
+        path = Path(path)
+        return dict(MountPoint=str(path), Internal=False, FilesystemType="apfs", FileVault=True, DeviceIdentifier=path.name,
+                    VolumeUUID=world.ids[path.name])
+    nothing = dict.fromkeys(("check_tools", "stay_awake", "clear_clipboard", "require_mac"), lambda: None)
+    with contextlib.ExitStack() as stack:
+        for name, value in dict(nothing, VOLUMES=world.volumes, describe_volume=describe, case_sensitive=lambda path: False,
+                                verified_key=lambda scan, pin: "key", filevault_on=lambda: True,
+                                physical_drives=lambda volume: {str(volume)}, PARTS=2).items():
+            stack.enter_context(patch.object(b, name, value))
+        stack.enter_context(patch.object(b.os.path, "ismount", lambda path: Path(path).parent == world.volumes and os.path.isdir(path)))
+        yield
+
+
+# What must be true ------------------------------------------------------------------
+
+def judge(world, mac, text, output, before, online_before, chosen=None, wanted=None, folder=None):
+    """Compare what rrbackup said with what really happened. before is what this Mac's records said."""
+    online, now = world.online, mac.known()
+    gone = [sid for sid in before if sid not in online_before]
+    changed = [sid for sid, note in before.items() if sid in online_before and note[0] and online_before[sid] != note]
+    evidence = gone or changed
+    if evidence and text not in ("compare", "compare --offline", "records"):  # These don't look at the online backup.
+        for promise in ("BACKUP COMPLETE", "FULL CHECK COMPLETE", "RESTORE COMPLETE", "Every backup in the inventory is there"):
+            truth(promise not in output or text == "recover", f"{promise}, although this Mac knew something that is gone or changed")
+        truth("WARNING" in output or "STOP" in output, f"{text} didn't mention that something this Mac knew is gone or changed")
+    if text in ("backup", "check", "list", "restore", "find", "records", "compare --offline", "compare"):
+        # Whatever a Mac once knew stays in its records, unless the person sets them aside.
+        lost = {sid for sid, note in before.items() if sid not in now or note[0] and now[sid] != note}
+        truth(not lost, f"{text} erased what this Mac knew about {[sid[:8] for sid in lost]}")
+    if "BACKUP COMPLETE" in output:
+        sid = online.ever[-1]
+        real = {str(world.source / name): item for name, item in tree(world.source).items()}
+        truth(online.rows[sid]["files"] == real, "BACKUP COMPLETE, but the backup differs from the drive: "
+              + str(set(online.rows[sid]["files"]) ^ set(real)))
+        truth(online.note(sid)[1] == 0, "BACKUP COMPLETE, but no note says so")
+        truth(now == {sid: online.note(sid) for sid, row in online.rows.items() if "status" not in row["tags"]},
+              "BACKUP COMPLETE, but the records differ from the online backup")
+        line = output.split("Write this line in your record:\n")[1].strip()
+        truth(line.split()[1] == str(len(online.drives())), f"The newest backup is not the last one in the list: {line}")
+        world.paper[sid] = line
+    if "FULL CHECK COMPLETE" in output:
+        truth(not online.damaged, "FULL CHECK COMPLETE, but something is damaged")
+    if world.offered and chosen and text in ("restore", "recover"):
+        same = {sid: online.note(sid) for sid, row in online.rows.items() if "status" not in row["tags"]}
+        if text == "restore":
+            truth(before == same, "Return chose the newest backup, although records and online backup differ")
+        truth(chosen == online.drives()[-1], "Return chose a backup that is not the last one made")
+    if "RESTORE COMPLETE" in output:
+        files = {path[len(str(world.source)) + 1:]: item for path, item in online.rows[chosen]["files"].items()}
+        if wanted:
+            files = {path: item for path, item in files.items() if path == wanted or path.startswith(wanted + "/")
+                     or wanted.startswith(path + "/")}
+        truth(tree(folder, managed=False) == files, f"RESTORE COMPLETE, but the folder holds something else than {wanted or 'everything'}")
+        truth(not wanted or tree(folder, managed=False).get(wanted) == files[wanted], "RESTORE COMPLETE without the file")
+    if "Compare the last line" in output and not evidence and set(before) == {s for s, row in online.rows.items() if "status" not in row["tags"]}:
+        for sid in online.drives():
+            # If data was deleted and put back, the numbers shift. Date and ID never do.
+            line = world.paper.get(sid, "")
+            truth(line.split(maxsplit=2)[-1] in output if world.tampered and line else line in output,
+                  f"The list shows another number, date or ID than the one written down: {world.paper.get(sid)}")
+
+
+# What can happen --------------------------------------------------------------------
+
+class Story:
+    """One random life of a backup."""
+
+    def __init__(self, seed, base):
+        self.w = World(seed, base)
+        self.r = self.w.random
+        self.attacked, self.deleted = False, []
+
+    def online_now(self):
+        online = self.w.online
+        return {sid: online.note(sid) for sid, row in online.rows.items() if "status" not in row["tags"]}
+
+    def act(self, mac, text, cut=None, **answers):
+        before, there, all_of_it = mac.known(), self.online_now(), self.everything(mac)
+        output, status, cut = self.w.command(mac, text, stop_at=cut, **answers)
+        if self.w.declined or "Nothing was changed" in output:
+            truth(status and "STOP" in output, "The person said no, or rrbackup says that nothing was changed, but it went on")
+            truth(self.everything(mac) == all_of_it, "Something was changed")
+        PROMISES.update(promise for promise in re.findall(PROMISE, output))
+        extra = {}
+        if "You chose: " in output:
+            start = output.split("You chose: ")[1].splitlines()[0][-8:]
+            extra = dict(chosen=next(sid for sid in self.w.online.rows if sid.startswith(start)), wanted=self.wanted)
+        if "Restored from: " in output:
+            truth(output.split("Restored from: ")[1].splitlines()[0][-8:] == start, "Restored from another backup than the chosen one")
+            extra["folder"] = output.split("Your files are in ")[1].splitlines()[0]
+        judge(self.w, mac, text, output, before, there, **extra)
+        return output, status, cut
+
+    wanted = None
+
+    def everything(self, mac):
+        """Whatever a command could change. before.json only repeats what the person has proven, and lock is always empty."""
+        kept = {path.name: path.read_bytes() for path in mac.root.iterdir() if path.is_file() and path.name not in ("before.json", "lock")}
+        return kept, set(self.w.online.rows), [tree(path) for path in (self.w.source, self.w.spare, self.w.volumes / "Records")]
+
+    def cut(self):
+        """Mostly a command isn't cut off."""
+        return self.r.randrange(1, 60) if self.r.random() < .2 else None
+
+    def mac(self):
+        return self.r.choice(self.w.macs)
+
+    # The person
+    def do_change(self):
+        name = self.r.choice(ODD + ("Trips/" + self.r.choice(ODD), "two.txt", "Trips/one.txt"))
+        path = self.w.source / name
+        if path.exists() and self.r.random() < .3 and not path.is_dir():
+            path.unlink()
+        else:
+            path.write_text(name + str(self.r.random()))
+        self.w.log.append(f"changed {name!r}")
+
+    def do_backup(self, cut=None):
+        mac = self.mac()
+        if not mac.values:
+            return
+        value = mac.values[-1] if self.r.random() < .7 else self.r.choice(mac.values[-2:])
+        self.act(mac, "backup", cut, value=value, mine=self.r.choice(("MINE", "MINE", "")), replaced="REPLACED",
+                 right=self.r.choice(("RIGHT", "RIGHT", "")))
+
+    def do_wrong_value(self):
+        """Someone enters another value, or something else on the Mac changes the records behind the person's back."""
+        mac = self.mac()
+        if not mac.known():
+            return
+        path, value = mac.root / "state.json", mac.values[-1]
+        good, state = path.read_bytes(), mac.state()
+        if self.r.random() < .5 or b.digest(good) != value:  # What an interrupted run added isn't proven by any value yet.
+            value = b.digest(value.encode())
+        else:
+            row = self.r.choice(state["snapshots"])
+            change = self.r.choice((lambda: state["snapshots"].remove(row), lambda: row.update(time="2020-01-01 10:00"),
+                                    lambda: row.update(id="a" * 64), lambda: row.update(status_id="b" * 64, unread=0),
+                                    lambda: state.update(login=state["login"] + "0"), lambda: state.update(repository="c" * 64)))
+            change()
+            path.write_text(json.dumps(state))
+            if len(state["snapshots"]) == 0:
+                path.write_bytes(good)
+                value = "x"
+        self.w.log.append(f"{mac.name}: a wrong value, or changed records")
+        for text in ("backup", "check", "records"):
+            all_of_it = self.everything(mac)
+            output, status, _ = self.w.command(mac, text, value=value, just_saved=value, mine="MINE", replaced="REPLACED", right="RIGHT")
+            # A note that came later is possible, so such a change is noticed only when the online backup is compared.
+            truth(status and "STOP" in output and "COMPLETE" not in output and "SAVED" not in output
+                  and self.everything(mac) == all_of_it, f"{text} accepts a wrong value or changed records")
+        path.write_bytes(good)
+
+    def do_cut_backup(self):
+        self.do_backup(self.r.randrange(1, 60))
+
+    def do_list(self):
+        mac = self.mac()
+        if mac.known():
+            self.act(mac, "list", self.cut())
+
+    def do_check(self):
+        mac = self.mac()
+        if mac.known():
+            self.act(mac, "check", self.cut(), value=mac.values[-1])
+
+    def do_restore(self):
+        backups = self.w.online.drives()
+        if not backups:
+            return
+        shutil.rmtree(self.w.spare)
+        self.w.spare.mkdir()
+        self.act(self.mac(), "restore", self.cut(), number=str(self.r.randrange(1, len(backups) + 1)))
+
+    def do_find_and_restore(self):
+        """Look for a file, then type what was shown."""
+        mac, odd = self.mac(), self.r.choice(ODD)
+        output, status, _ = self.act(mac, "find", pattern=re.sub(r"[^\x20-\x7e]", "*", odd.strip()))
+        shown = re.findall(r"^(/.*?)   \(backups? (?:[0-9, ]*?)(?:(\d+) to )?(\d+)\)$", output, re.M)
+        truth(len({line[0] for line in shown}) == len(shown), f"Different files look the same: {shown}")
+        if status or not shown:
+            return
+        rows = b.numbered({sid: row for sid, row in self.w.online.rows.items()})
+        real = sorted({path[len(str(self.w.source)):] for group in json.loads(self.w.search(
+            [p for p in {b.unicodedata.normalize(form, re.sub(r"([?\[\]\\])", r"\\\1", self.w.answers["as in *.jpg: "]).replace(" ", "?"))
+                         for form in ("NFC", "NFD")}])[1]) for path in [m["path"] for m in group["matches"]]
+            if "drive" in self.w.online.rows[group["snapshot"]]["tags"]})
+        truth(len(real) == len(shown), f"find showed {len(shown)} of {len(real)} files")
+        place = self.r.randrange(len(real))
+        text, _, number = shown[place]
+        self.wanted = real[place][1:]
+        shutil.rmtree(self.w.spare)
+        self.w.spare.mkdir()
+        try:
+            output, status, _ = self.act(mac, "restore", number=number, newest=number, path=text)
+        finally:
+            self.wanted = None
+        if not self.attacked and not self.w.online.damaged:
+            truth("RESTORE COMPLETE" in output or "MAY BE MISSING" in output, f"find showed {text!r}, but restore refused it")
+            truth(rows[int(number)]["id"][:8] in output, "Restored from another backup")
+
+    def do_offline_copy(self):
+        backups = self.w.online.drives()
+        if not backups:
+            return
+        shutil.rmtree(self.w.spare)
+        self.w.spare.mkdir()
+        output, status, _ = self.act(self.mac(), "restore", number=str(len(backups)))
+        if "Your files are in " in output:
+            folder = Path(output.split("Your files are in ")[1].splitlines()[0])
+            output, status, _ = self.act(self.mac(), "compare --offline", one="Photos", two=f"Spare/{folder.name}")
+            folder, = self.w.spare.iterdir()
+            same = tree(self.w.source) == tree(folder, managed=False)
+            truth(("SAME." in output) == same and ("DIFFERENT" in output) != same, "The comparison is wrong")
+            truth(folder.name.startswith("Verified-") == same, f"{folder.name} is not the right name")
+
+    def do_save_inventory(self):
+        mac = self.mac()
+        if mac.values and mac.known():
+            output, status, _ = self.act(mac, "records", self.cut(), just_saved=mac.values[-1])
+            if not status:
+                mac.inventories = [(path, path.name[-13:-5]) for path in (self.w.volumes / "Records").iterdir()]
+                raw = next(path for path, start in mac.inventories if mac.values[-1].startswith(start)).read_bytes()
+                truth(b.digest(raw) == mac.values[-1] and raw == (mac.root / "state.json").read_bytes(), "Not the inventory")
+
+    def do_new_mac_restores(self):
+        """A Mac without records restores from what the person remembers, or with a saved inventory."""
+        backups = self.w.online.drives()
+        mac = Mac(self.w.base, "lost" + os.urandom(4).hex())
+        shutil.rmtree(self.w.spare)
+        self.w.spare.mkdir()
+        saved = [(path, value) for old in self.w.macs for path, start in old.inventories for value in old.values if value.startswith(start)]
+        if not saved or self.r.random() < .5:
+            output, status, _ = self.act(mac, "restore", number=str(self.r.randrange(1, len(backups) + 2)))
+            truth("press Return for 1," not in output and not self.w.offered, "A Mac without records offered a newest backup")
+            return
+        path, value = self.r.choice(saved)
+        output, status, _ = self.act(mac, "recover", file=str(path), with_it=value, number=str(len(backups)), adopt="ADOPT")
+        there = {item["id"]: (item["status_id"], item["unread"]) for item in json.loads(path.read_text())["snapshots"]}
+        same = set(there) == set(self.online_now()) and all(note == self.online_now()[sid] or not note[0] for sid, note in there.items())
+        truth(same or status and "Restored from" not in output, "recover accepted an inventory that doesn't fit")
+        if not status and "continues the backup" in output and len(self.w.macs) < 3:
+            mac.values = [value]
+            self.w.macs.append(mac)
+
+    def do_second_mac(self):
+        """Another Mac, or a new one after the first was lost."""
+        if len(self.w.macs) > 2 or not self.w.online.drives():
+            return
+        mac = Mac(self.w.base, "mac" + os.urandom(3).hex())
+        for attempt in range(3):
+            output, status, cut = self.act(mac, "reconnect", self.cut() if attempt < 2 else None, matches="MATCHES")
+            if mac.values:
+                self.w.macs.append(mac)
+            if mac.values or not cut:
+                return
+        raise Lie("reconnect never shows the value of the inventory")
+
+    # The attacker, who has only the Access password
+    def do_delete(self):
+        rows = [sid for sid, row in self.w.online.rows.items() if "test" not in row["tags"]]
+        if rows and self.r.random() < .4:
+            self.attacked = self.w.tampered = True
+            for sid in self.r.sample(rows, self.r.choice((1, 1, 2)) if len(rows) > 1 else 1):
+                self.w.log.append(f"the attacker deletes {sid[:8]} {self.w.online.rows[sid]['tags']}")
+                self.deleted.append((sid, self.w.online.rows.pop(sid)))
+
+    def do_put_back(self):
+        """Undo a deletion, for example with an older copy of the encrypted files."""
+        if self.deleted:
+            sid, row = self.deleted.pop(self.r.randrange(len(self.deleted)))
+            self.w.log.append(f"the attacker puts back {sid[:8]}")
+            self.w.online.rows[sid] = row
+
+    def do_forget(self):
+        """The person loses the last value before writing it down."""
+        mac = self.mac()
+        self.w.log.append(f"{mac.name}: the person loses a value")
+        mac.values.pop()
+        mac.forgot = True
+        if not mac.values:
+            self.find_way_back(mac)
+
+    def find_way_back(self, mac):
+        """What the guide says for someone whose values are all refused."""
+        careful, self.w.careful = self.w.careful, True
+        if not any(row["kind"] == "drive" for row in mac.state()["snapshots"]):
+            self.act(mac, "start")
+        else:
+            shutil.rmtree(mac.root)
+            mac.root.mkdir(mode=0o700)
+            output, status, _ = self.act(mac, "reconnect", matches="MATCHES")
+            if status:  # Something online is missing. Nobody should continue before the attack is dealt with.
+                truth(self.attacked, "reconnect refuses, although nobody deleted anything")
+                for sid, row in self.deleted:
+                    self.w.online.rows[sid] = row
+                self.deleted.clear()
+                self.act(mac, "reconnect", matches="MATCHES")
+        truth(mac.values, "Without a value there is no way back")
+        self.w.careful = careful
+
+    # The surroundings
+    def do_clock(self):
+        self.w.clock += datetime.timedelta(days=self.r.choice((-400, -1, 1, 7)))
+        self.w.log.append(f"the clock says {self.w.clock}")
+
+    def do_travel(self):
+        os.environ["TZ"] = self.r.choice(ZONES)
+        time.tzset()
+        self.w.log.append("the time zone is " + os.environ["TZ"])
+
+    def do_reserved(self):
+        path = self.w.source / self.r.choice(b.SKIPPED)
+        if not path.exists() and not path.is_symlink():
+            path.write_text("mine") if self.r.random() < .7 else path.symlink_to("two.txt")
+            self.w.log.append(f"a file of one's own is named {path.name}")
+
+    def do_nested(self):
+        path = self.w.source / str(self.w.source)[1:] / "two.txt"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("nested")
+        self.w.log.append(f"the drive holds {path.relative_to(self.w.source)}")
+
+    def do_unreadable(self):
+        self.w.unreadable = set() if self.w.unreadable else {"two.txt"}
+        self.w.log.append(f"unreadable: {self.w.unreadable}")
+
+    def do_replace(self):
+        self.w.ids["Photos"] = os.urandom(8).hex()
+
+    def do_damage(self):
+        self.w.online.damaged = set() if self.w.online.damaged else {"x"}
+        self.w.log.append(f"damaged: {self.w.online.damaged}")
+
+    def rest(self):
+        """In the end nobody interferes any more. If nothing was ever deleted, a careful person can always continue,
+        and everything on the drive comes back."""
+        self.w.careful = True
+        self.w.online.damaged, self.w.unreadable = set(), set()
+        for sid, row in self.deleted:
+            self.w.online.rows[sid] = row
+        for mac in self.w.macs:
+            # The newest value on paper, the one before it, and then the way back that the guide describes.
+            for attempt in range(3):
+                output, status, _ = self.act(mac, "backup", value=mac.values[-1], mine="MINE", replaced="REPLACED", right="RIGHT")
+                if "BACKUP COMPLETE" in output:
+                    break
+                truth("not the SHA-256" in output, f"{mac.name} can't continue the backup")
+                truth(mac.forgot, f"{mac.name} refuses the newest value")
+                self.find_way_back(mac)
+            truth("BACKUP COMPLETE" in output, f"{mac.name} can't continue the backup")
+            self.act(mac, "list")
+            self.act(mac, "check", value=mac.values[-1])
+        shutil.rmtree(self.w.spare)
+        self.w.spare.mkdir()
+        output, status, _ = self.act(mac, "restore")
+        truth(self.w.offered and "RESTORE COMPLETE" in output, "The newest backup isn't offered, although nothing is wrong")
+        folder, = self.w.spare.iterdir()
+        output, status, _ = self.act(mac, "compare --offline", one="Photos", two=f"Spare/{folder.name}")
+        truth("OFFLINE COPY VERIFIED" in output, "The copy isn't verified")
+        value = output.split("Contents SHA-256: ")[1].split()[0]
+        # Later only this copy is left. Its value is still the same, and it isn't after any change.
+        folder, = self.w.spare.iterdir()
+        again = self.act(mac, "compare", one=f"Spare/{folder.name}", two="Photos")[0]
+        truth(value in again and "SAME." in again, "The value of the contents isn't stable")
+
+    WEIGHTS = dict(change=5, backup=6, cut_backup=3, list=2, check=1, restore=2, find_and_restore=3, offline_copy=1, second_mac=1,
+                   delete=1.5, put_back=1, damage=.3, save_inventory=1, forget=.4, wrong_value=.7, new_mac_restores=1, clock=.6, travel=.6, reserved=.3, nested=.3, unreadable=.4, replace=.3)
+
+    def live(self, length, without=()):
+        for attempt in range(5):
+            output, status, _ = self.act(self.w.macs[0], "start", self.cut() if attempt < 3 else None)
+            if self.w.macs[0].values:
+                break
+        else:
+            raise Lie("The setup can't be finished")
+        self.w.careful = False
+        names = [name for name in self.WEIGHTS if name not in without]
+        for name in self.r.choices(names, [self.WEIGHTS[name] for name in names], k=length):
+            getattr(self, "do_" + name)()
+        self.rest()
+
+
+def one(seed, length=25, without=()):
+    """Returns the problem and the log of one story, or None."""
+    with tempfile.TemporaryDirectory(dir="/dev/shm" if os.path.isdir("/dev/shm") else None) as base:
+        os.environ["TZ"] = "UTC"
+        time.tzset()
+        story = Story(seed, base)
+        with simulated(story.w):
+            try:
+                story.live(length, without)
+            except Exception as problem:
+                where = "" if isinstance(problem, Lie) else traceback.format_exc()
+                return f"{type(problem).__name__}: {problem}\n{where}".replace(str(story.w.base), "BASE"), \
+                       "\n".join(story.w.log).replace(str(story.w.base), "BASE")
+    return None
+
+
+def main():
+    """model.py [seconds] [first seed] [what to leave out]..."""
+    seconds, seed, without = float((sys.argv[1:] or [20])[0]), int((sys.argv[2:] or [0])[0]), sys.argv[3:]
+    end, kinds, count = time.monotonic() + seconds, {}, 0
+    while time.monotonic() < end:
+        found = one(seed, without=without)
+        if found:
+            kind = re.sub(r"[0-9a-f]{8}|\d+|'[^']*'", "#", found[0].split("\n")[0])[:110]
+            if kind not in kinds or len(found[1]) < len(kinds[kind][2]):
+                kinds[kind] = [kinds.get(kind, [0])[0], seed, found[1], found[0]]
+            kinds[kind][0] += 1
+        seed, count = seed + 1, count + 1
+    for kind, (times, example, log, problem) in sorted(kinds.items(), key=lambda item: -item[1][0]):
+        print(f"\n{times}x {kind}\n   shortest example: seed {example}")
+        if os.environ.get("SHOW"):
+            print(log[-3500:], "\n", problem)
+    print("\nChecked:", ", ".join(f"{promise.strip('.')} {times}x" for promise, times in PROMISES.most_common()))
+    print(f"\n{'FAIL' if kinds else 'PASS'} model: {count} stories, {len(kinds)} kinds of problems")
+    sys.exit(bool(kinds))
+
+
+if __name__ == "__main__":
+    main()

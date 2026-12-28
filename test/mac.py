@@ -1,8 +1,10 @@
 """Check the installed program on a disposable Mac: protection, drives, passwords and updates."""
 import contextlib
+import hashlib
 import io
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -39,6 +41,10 @@ def installed():
     b.check_versions(b.base_environment())
     assert shell("command -v rrbackup").strip() == str(PLACE / "rrbackup")
     assert "rescue" in shell("rrbackup --help")
+    # The programs of macOS that the guides use directly.
+    known = shell("fdesetup help 2>&1 || true")
+    assert "changerecovery" in known and "validaterecovery" in known, known
+    assert shell("command -v jq").strip() == "/usr/bin/jq" and shell("echo '[1]' | /usr/bin/jq -r '.[0]'") == "1\n"
     for change, undo in (("chmod g+w", "chmod g-w"), (f"chown {os.getuid()}", "chown root")):
         subprocess.run(f"sudo {change} {PLACE}/tools/rclone", shell=True, check=True)
         refuses("unprotected", b.check_tools)
@@ -171,7 +177,9 @@ def offline_copy():
                 return {key: value for key, value in describe(item).items() if key not in ("BusProtocol", "VirtualOrPhysical")}
             with patch.object(b, "describe_volume", as_if_real):
                 assert b.physical_drives(source) == b.physical_drives(same) != b.physical_drives(other)
-                assert "different physical drive" in compare(other) and "SAME. All 1 files" in compare(other)
+                seen = compare(other)
+                assert "different physical drive" in seen and "SAME. All 1 files" in seen and "OFFLINE COPY VERIFIED" in seen
+                assert not (other / "Restored-x").exists() and (other / "Verified-x/photo.jpg").is_file()
                 refuses("same physical drive", compare, same)
         finally:
             for image in images:
@@ -202,5 +210,43 @@ def updates():
     print("PASS updates of restic and rclone")
 
 
-for test in (installed, ordinary_use, drives, foreign_drive, offline_copy, updates):
+def install_again():
+    """Installing again keeps newer tools, unless someone could have changed them or the person wants them replaced."""
+    root = Path(__file__).resolve().parents[1]
+
+    def install(*options):
+        done = subprocess.run(["sh", str(root / "install.sh"), *options], capture_output=True, text=True)
+        assert done.returncode == 0, done
+        return done.stdout
+    assert "FOLDER COMPLETE" in install("--check")
+    listed = dict(re.findall(r"(?m)^SUM_(RESTIC|RCLONE)=(\w+)$", (root / "install.sh").read_text()))
+
+    def ours(name):
+        return hashlib.sha256((PLACE / "tools" / name).read_bytes()).hexdigest() == listed[name.upper()]
+    install("--replace")
+    assert ours("restic") and ours("rclone")
+    newer = {"restic": "restic 99.0.1 compiled with go1.99 on darwin/arm64", "rclone": "rclone v99.10.0"}
+    with tempfile.TemporaryDirectory() as folder:
+        def put(name, version):
+            (Path(folder) / name).write_text(f"#!/bin/sh\necho '{version}'\n")
+            shell(f"sudo install -o root -g wheel -m 755 {name} {PLACE}/tools/", cwd=folder)
+        for name, other in (("restic", "rclone"), ("rclone", "restic")):
+            path = PLACE / "tools" / name
+            put(name, newer[name])
+            assert f"Keeping {name} 99." in install() and not ours(name) and ours(other), name
+            for change in (f"chmod g+w {path}", f"chmod o+w {path}", f"chown $USER {path}", f"chmod g+w {PLACE}/tools",
+                           f"chmod +a 'everyone allow write' {path}", f"chmod +a 'everyone allow add_file' {PLACE}/tools"):
+                put(name, newer[name])
+                shell("sudo " + change)
+                assert "Keeping" not in install() and ours(name), change
+                b.check_tools()
+            for version in (f"{name} 0.1.0", f"{name} 99.0.1-beta.2", "something else", ""):
+                put(name, version)
+                assert "Keeping" not in install() and ours(name), version
+            put(name, newer[name])
+            assert "Keeping" not in install("--replace") and ours(name)
+    print("PASS installing again")
+
+
+for test in (installed, ordinary_use, drives, foreign_drive, offline_copy, updates, install_again):
     test()
