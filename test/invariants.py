@@ -1,18 +1,23 @@
 """Fast tests for conditions that depend on timing, or that a test server can't produce."""
 import contextlib
+import copy
 import hashlib
 import io
 import itertools
 import json
+import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixture import b
+from fixture import Drives, b, companion
+import model
 
 
 def row(i, **changes):
@@ -32,7 +37,7 @@ def quiet():
 
 
 class Backup(unittest.TestCase):
-    def attempt(self, listings, new=B, count=1, checked=0, lost=()):
+    def attempt(self, listings, new=B, count=1, checked=0, lost=(), changed=()):
         """Run a backup against made-up answers. Returns what it printed, recorded and confirmed."""
         state = dict(format=2, source="/Volumes/Test", uuid="drive", repository="a" * 64, snapshots=[b.entry(A)])
         box = Mock(lost=lost, unreadable=set(), repository="a" * 64)
@@ -41,8 +46,9 @@ class Backup(unittest.TestCase):
                                         total_bytes_processed=1, data_added=1), {})
         box.snapshots.side_effect = [rows(*group) for group in listings]
         box.visible.return_value = checked
-        with patch.object(b, "proven_state", return_value=state), patch.object(b, "load", return_value=state), \
-             patch.object(b, "save"), \
+        box.not_stored.return_value = dict.fromkeys(changed, "changed")
+        with patch.object(b, "proven_state", return_value=(state, copy.deepcopy(state))), \
+             patch.object(b, "save"), patch.object(b, "report_unread"), patch.object(b, "left_out", return_value=[]), \
              patch.object(b, "inspect_volume", return_value="drive"), patch.object(b, "stay_awake"), \
              patch.object(b, "case_sensitive", return_value=False), patch.object(b, "show_inventory"), \
              patch.object(b, "last_check", return_value=None), \
@@ -53,7 +59,14 @@ class Backup(unittest.TestCase):
             except b.Stop:
                 stopped = True
         self.assertEqual(stopped, "BACKUP COMPLETE" not in output.getvalue())
+        if changed and box.confirm.called:
+            box.confirm.assert_called_once_with(new["id"], len(changed))
         return stopped, [x["id"] for x in state["snapshots"]], box.confirm.called
+
+    def test_changed_meanwhile(self):
+        """What changed while the backup ran is counted like what could not be read."""
+        final = [A, dict(B, unread=2)]
+        self.assertEqual(self.attempt([[A, B], final], changed=("/a", "/b")), (True, [A["id"], B["id"]], True))
 
     def test_good(self):
         self.assertEqual(self.attempt([[A, B], [A, B]]), (False, [A["id"], B["id"]], True))
@@ -183,16 +196,27 @@ class Comparison(unittest.TestCase):
                 (place / "text").write_text("x")
             (one / ".DS_Store").write_text("Finder")
             (one / ".Trashes").mkdir()
-            (one / "._text").write_bytes(b"\0\5\x16\7 tags")
+            (one / "._text").write_bytes(companion())
 
             def missing(top=True, foreign=True):
-                done = dict(files=0, bytes=0, next=1e20, companions=0, foreign=foreign, value=hashlib.sha256(),
+                done = dict(files=0, bytes=0, next=1e20, companions=[], special=[], foreign=foreign, value=hashlib.sha256(),
                             old=hashlib.sha256())
-                return {path.name for _, path in b.differences(one, two, done, top)}, done["companions"]
+                return {path.name for _, path in b.differences(one, two, done, top)}, len(done["companions"])
             self.assertEqual(missing(), (set(), 1))
             self.assertEqual(missing(top=False), ({".Trashes"}, 1))
             self.assertEqual(missing(foreign=False), ({"._text"}, 0))
-            (one / "._text").write_bytes(b"my own notes")
+            for fine in (companion((9, b"tags")), companion((2, b"")), companion((2, b"fork"), (9, b"tags"))):
+                (one / "._text").write_bytes(fine)
+                self.assertEqual(missing(), (set(), 1), fine)
+            # Whatever isn't exactly such a file could be a person's own, or hold something else as well.
+            good = companion()
+            for own in (b"", b"my own notes", b"\0\5\x16\7", b"\0\5\x16\7 tags", good + b"x", good[:-1], good[:26], good[:30], companion(magic=0x00051600),
+                        companion(version=0x00010000), companion(count=0), companion(count=1), companion(count=3), companion(shift=1), companion(shift=2 ** 31),
+                        companion((3, b"x")), companion((9, b"x"), (9, b"y")), companion((9, b"x"), (2, b"y"), (3, b"z")), companion(more=b"secret")):
+                (one / "._text").write_bytes(own)
+                self.assertEqual(missing(), ({"._text"}, 0), own)
+            (one / "._text").unlink()
+            (one / "._text").symlink_to("text")
             self.assertEqual(missing(), ({"._text"}, 0))
             (one / "._text").unlink()
             (one / ".DS_Store").unlink()
@@ -203,22 +227,74 @@ class Comparison(unittest.TestCase):
 
     def test_physical_drives(self):
         """Two volumes on one device, a disk image, and a device that macOS doesn't name are not separate drives."""
-        containers = [dict(Volumes=[dict(DeviceIdentifier="disk6s1"), dict(DeviceIdentifier="disk6s2")],
-                           PhysicalStores=[dict(DeviceIdentifier="disk5s2")]),
-                      dict(Volumes=[dict(DeviceIdentifier="disk8s1")], PhysicalStores=[dict(DeviceIdentifier="disk7s2")])]
+        drives = Drives()
+        for name, device in (("One", None), ("Same", "disk4"), ("Other", None)):
+            drives.add(name, "id of " + name, device)
 
-        def drives(volume, **kind):
-            def describe(item):
-                return dict(kind, DeviceIdentifier=item, ParentWholeDisk=item.partition("s2")[0])
-            with patch.object(b, "describe_volume", describe), patch.object(b, "apfs_containers", return_value=containers):
-                return b.physical_drives(volume)
-        self.assertEqual(drives("disk6s1"), {"disk5"})
-        self.assertEqual(drives("disk6s2"), {"disk5"})
-        self.assertEqual(drives("disk8s1", VirtualOrPhysical="Physical", BusProtocol="USB"), {"disk7"})
-        for volume, kind in (("disk6s1", dict(BusProtocol="Disk Image")), ("disk6s1", dict(VirtualOrPhysical="Virtual")),
-                             ("disk9s1", {})):
-            with self.assertRaises(b.Stop):
-                drives(volume, **kind)
+        def held(name, **facts):
+            drives.devices["disk4"] = facts
+            with patch.object(b, "describe_volume", drives.info), patch.object(b, "apfs_containers", drives.containers):
+                return b.physical_drives(Path("/Volumes") / name)
+        self.assertEqual((held("One"), held("Same"), held("Other")), ({"disk4"}, {"disk4"}, {"disk8"}))
+        for bus in b.CONNECTIONS:
+            for kind in ("Physical", "Unknown"):
+                self.assertEqual(held("One", BusProtocol=bus, VirtualOrPhysical=kind), {"disk4"})
+        for facts in (dict(BusProtocol="Disk Image"), dict(BusProtocol="Virtual Interface"), dict(BusProtocol=""), dict(BusProtocol=None), dict(BusProtocol="x"),
+                      dict(VirtualOrPhysical="Virtual"), dict(VirtualOrPhysical=None), dict(VirtualOrPhysical=""), dict(VirtualOrPhysical="x"),
+                      dict(ParentWholeDisk=None), dict(ParentWholeDisk=""), dict(BusProtocol="", VirtualOrPhysical="Unknown")):
+            with self.assertRaises(b.Stop, msg=facts):
+                held("Same", **facts)
+
+    def test_what_changes_counts(self):
+        """A picture of a folder is another one after any change that a comparison looks at, and only then."""
+        with tempfile.TemporaryDirectory() as base:
+            folder = Path(base) / "folder"
+
+            def fill():
+                shutil.rmtree(folder, ignore_errors=True)
+                (folder / "in").mkdir(parents=True)
+                (folder / "in/a").write_text("a")
+                (folder / "link").symlink_to("in/a")
+                os.mkfifo(folder / "pipe")
+                (folder / ".Trashes").mkdir()
+
+            def date_back(path):
+                old = path.stat()
+                path.write_text("b")
+                os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
+            a, inside = folder / "in/a", folder / "in"
+            for change, noticed in ((lambda: None, False), (lambda: a.read_text(), False), (lambda: (folder / ".DS_Store").write_text("x"), False),
+                                    (lambda: (inside / ".DS_Store").write_text("x"), False), (lambda: (folder / ".Trashes/x").write_text("x"), False),
+                                    (lambda: a.write_text("b"), True), (lambda: date_back(a), True), (lambda: a.write_text("a"), True), (lambda: os.utime(a, (1, 1)), True),
+                                    (lambda: a.chmod(0o600), True), (lambda: a.unlink(), True), (lambda: a.rename(inside / "b"), True), (lambda: (inside / "b").write_text(""), True),
+                                    (lambda: (inside / ".Trashes").mkdir(), True), (lambda: (inside / "new").mkdir(), True), (lambda: inside.rename(folder / "on"), True),
+                                    (lambda: (folder / "link").unlink(), True), (lambda: (folder / ".fseventsd").write_text("a file of one's own"), True),
+                                    (lambda: ((folder / "link").unlink(), (folder / "link").symlink_to("in/b")), True), (lambda: (a.unlink(), a.mkdir()), True)):
+                fill()
+                time.sleep(.02)
+                began = time.time()
+                before = b.picture(folder, True)
+                time.sleep(.02)
+                change()
+                after = b.picture(folder, True, began)
+                self.assertEqual(before.folders != after.folders or bool(after.recent), noticed, change.__code__.co_firstlineno)
+            # Only the date shows this: a file that was changed twice, on a drive that stores dates only to two seconds.
+            fill()
+            after = b.picture(folder, True, time.time() - 5)
+            self.assertEqual({Path(path).name for path in after.recent}, {"a", "link", "pipe"})
+            self.assertEqual([path.name for path in after.left_out], [".Trashes"])
+            self.assertEqual(b.picture(folder, True, time.time() + 1).recent, [])
+
+    def test_dates_of_restic(self):
+        """Every way in which restic writes a date means the same moment as on the drive."""
+        for moment in (0, 1, 999_999_999, 1_600_000_000_123_456_789, 1_600_000_000_100_000_000, -1, -86_400_000_000_001, 4 * 10 ** 18, -2_082_844_800 * 10 ** 9):
+            for zone in ("UTC", "America/Denver", "Asia/Kolkata", "Pacific/Apia"):
+                with patch.dict(os.environ, TZ=zone):
+                    time.tzset()
+                    self.assertEqual(b.nanoseconds(model.date(moment)), moment, (moment, zone, model.date(moment)))
+            time.tzset()
+        self.assertEqual(b.nanoseconds("2026-01-01T00:00:00Z"), 1767225600 * 10 ** 9)
+        self.assertEqual(b.nanoseconds("2026-01-01T00:00:00.5Z"), 1767225600 * 10 ** 9 + 5 * 10 ** 8)
 
 
 class Connection(unittest.TestCase):

@@ -183,7 +183,7 @@ def prepared(which):
         text, answers = which.partition(" at ")[0].partition(",")[0], dict(value=value, just_saved=value, main="u123456", matches="MATCHES",
                                                                                         pattern="two.txt", number="1")
         if which == "backup":
-            w.ids["Photos"] = "another"
+            w.drives.known["Photos"].uuid = "another"
             w.clock -= datetime.timedelta(days=3)
             row = w.online.rows[w.online.ever[-1]]
             w.online.add(dict(row, time="2026-12-25T13:00:00Z"), {})
@@ -353,6 +353,8 @@ ASSURANCES = {
     "were not compared": "refusals.comparing",
     "SAME.": "refusals.comparing",
     "have the same names": "refusals.comparing",
+    "Nothing in either place changed while": "meanwhile.the_same",
+    "CHANGED DURING THE COMPARISON, so it proves nothing": "refusals.comparing",
     "on a different physical drive": "refusals.comparing",
     "OFFLINE COPY VERIFIED": "model.judge",
     "changes nothing at Hetzner": "scenarios.attacked",

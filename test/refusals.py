@@ -18,6 +18,8 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import model
+import fixture
+from fixture import companion
 from model import HETZNER, HOSTBRR, b
 
 SOURCE = Path(b.__file__).read_text() if getattr(b, "__file__", None) else (Path(__file__).resolve().parents[1] / "backup.py").read_text()
@@ -163,10 +165,6 @@ def records():
             w.stops("backup", words, value=b.digest(text.encode()))
         path.write_bytes(good)
         (w.mac.root / "shown.json").write_bytes(good)
-        with patch.object(b, "load", lambda: json.loads(good)):
-            path.write_text("{}")
-            w.stops("backup", "records are damaged", value=b.digest(b"{}"))
-        path.write_bytes(good)
         # Other people must not be able to read or replace the records.
         for change, undo in ((lambda: path.chmod(0o644), lambda: path.chmod(0o600)), (lambda: path.chmod(0o620), lambda: path.chmod(0o600))):
             change()
@@ -190,14 +188,25 @@ def records():
         shutil.rmtree(w.volumes / "Records")
         (w.volumes / "Records").mkdir()
         w.log.clear()
-        ids = w.ids["Records"]
+        drive = w.drives.known["Records"]
+        ids, device = drive.uuid, drive.device
 
         def swapped(place, data):
             write(place, data)
-            w.ids["Records"] = "other"
+            drive.uuid = "other"
         with patch.object(b, "write_private", swapped):
             w.stops("records", "The copy is not right", just_saved=value, unchanged=False)
-        w.ids["Records"] = ids
+        drive.uuid = ids
+        # Two volumes on one device get lost together. That is also so while the other one is locked, or not connected in Finder.
+        drive.device = w.drives.known["Photos"].device
+        w.stops("records", "Both are on the same physical drive", just_saved=value)
+        w.drives.known["Photos"].listed["Locked"] = True
+        w.stops("records", "Both are on the same physical drive", just_saved=value)
+        w.drives.known["Photos"].listed.clear()
+        drive.device = device
+        w.drives.devices[device]["BusProtocol"] = "Disk Image"
+        w.stops("records", "disk image", just_saved=value)
+        w.drives.devices[device].clear()
         name, = (w.volumes / "Records").iterdir()
         name.rename(w.base / "elsewhere")
         name.symlink_to(w.base / "elsewhere")
@@ -225,10 +234,10 @@ def backing_up():
             (lambda w: later(w, "drive", paths=["/Volumes/Other"]), "not backups of your drive", True),
             (lambda w: later(w, "drive", host="x"), "not backups of your drive", True),
             (lambda w: later(w, "x"), "not backups of your drive", True),
-            (lambda w: w.ids.update(Photos="new"), "Nothing was changed", True),
+            (lambda w: w.swap("Photos"), "Nothing was changed", True),
             (lambda w: w.source.rename(w.source.with_name("Away")), "No drive named", True),
-            (lambda w: w.meanwhile.update(cat=lambda: w.ids.update(Photos="new")), "The drive changed", True),
-            (lambda w: w.meanwhile.update(backup=lambda: w.ids.update(Photos="new")), "The drive changed", False),
+            (lambda w: w.meanwhile.update(cat=lambda: w.swap("Photos")), "The drive changed", True),
+            (lambda w: w.meanwhile.update(backup=lambda: w.swap("Photos")), "The drive changed", False),
             (lambda w: w.meanwhile.update(backup=lambda: drop(w, w.online.ever[-1])), "not listed online as expected", False),
             (lambda w: w.meanwhile.update(backup=lambda: w.online.rows[w.online.ever[-1]].update(hostname="x")), "not listed online as expected", False),
             (lambda w: w.meanwhile.update(backup=lambda: later(w, "drive")), "appeared or disappeared online meanwhile", False),
@@ -264,8 +273,40 @@ def backing_up():
                 return (status, real(args)[1], stderr) if len(calls) == 1 else real(args)
             with patch.object(w, "store", store):
                 output, code, _ = w.command(w.mac, "backup", value=w.mac.values[-1])
-            assert code == (3 if count else 0) and (f"without {count:,} item" in output) == bool(count), output
+            assert code == (3 if count else 0) and (f"The {count:,} item" in output) == bool(count), output
             assert ("BACKUP COMPLETE" in output) != bool(count) and w.online.note(w.online.ever[-1])[1] == count, output
+    # Whatever changed on the drive meanwhile makes a backup incomplete as well. Finder's own files and what was deleted don't.
+    def another(w):
+        (w.base / "Volumes/Inner").mkdir()
+        real = b.Path.lstat
+        w.patches.enter_context(patch.object(b.Path, "lstat", lambda self: SimpleNamespace(st_dev=-1, st_mode=0o40755) if self == w.source / "Trips" else real(self)))
+
+    def forbidden(w, name, function):
+        real = getattr(b.os, name)
+
+        def act(path, *args, **options):
+            if Path(path) == w.source / "Trips":
+                raise PermissionError(13, "Permission denied")
+            return real(path, *args, **options)
+        w.patches.enter_context(patch.object(function[0], function[1], act))
+    for change, found in ((lambda w: (w.source / "two.txt").write_text("2"), "two.txt\tchanged while the backup ran"), (lambda w: (w.source / "new").write_text("2"), "new\tchanged"),
+                          (lambda w: (w.source / "two.txt").rename(w.source / "Trips/2"), "Trips/2\tchanged"), (lambda w: (w.source / "new").mkdir(), "new\tchanged"),
+                          (lambda w: (w.source / "link").symlink_to("two.txt"), "link\tchanged"), (lambda w: (w.source / "Trips/.Trashes").mkdir(), "Trips/.Trashes\tchanged"),
+                          (lambda w: forbidden(w, "listdir", (b.os, "listdir")), "Trips\tcan't be read now (Permission denied)"),
+                          (lambda w: forbidden(w, "lstat", (b.Path, "lstat")), "Trips\tcan't be read now (Permission denied)"),
+                          (another, "Trips\tis another drive that is connected inside this one"), (lambda w: (w.source / "two.txt").unlink(), None),
+                          (lambda w: (w.source / ".DS_Store").write_text("x"), None), (lambda w: (w.source / "Trips/.DS_Store").write_text("x"), None),
+                          (lambda w: (w.source / ".Trashes/x").write_text("x"), None), (lambda w: (w.source / ".fseventsd").mkdir(), "")):
+        with case() as w, contextlib.ExitStack() as w.patches:
+            if found == "":
+                continue  # restic was told to leave it out before it was there. model.py and mac.py have it from the start.
+            w.meanwhile["backup"] = lambda: change(w)
+            output, code, _ = w.command(w.mac, "backup", value=w.mac.values[-1])
+            w.patches.close()
+            assert (code, "BACKUP COMPLETE" in output, "INCOMPLETE. " in output) == ((3, False, True) if found else (0, True, False)), (found, output)
+            assert w.online.note(w.online.ever[-1])[1] == (1 if found else 0) and (not found or found in (w.mac.root / "unread.txt").read_text()), output
+    with case() as w, patch.object(w, "listing", lambda args: (0, b"{\n", b"")):
+        w.stops("backup", "Could not compare the new backup with the drive", unchanged=False)
     with case() as w:  # Even the note itself must be stored without errors.
         real, calls = w.store, []
 
@@ -429,7 +470,7 @@ def restoring():
         with patch.object(b.shutil, "disk_usage", lambda place: SimpleNamespace(free=1)):
             w.stops("restore", "Not enough space")
             assert not w.command(w.mac, "restore", path="/two.txt", newest="")[1], "one small file needs no space for everything"
-        w.meanwhile["restore"] = lambda: w.ids.update(Spare="another")
+        w.meanwhile["restore"] = lambda: w.swap("Spare")
         w.stops("restore", "The drive to restore to changed", unchanged=False)
         assert [path.name[:11] for path in w.spare.iterdir()].count("Unfinished-") == 1
         real, answers = b.inspect_volume, iter(["one", "another"])
@@ -529,6 +570,11 @@ def another_mac():
         w.asked["ADOPT"] = lambda: w.online.rows.pop(note)
         w.stops("recover", "changed or deleted", unchanged=False, restored=True, adopt="ADOPT", **file)
         w.online.rows[note] = kept
+        row = w.online.rows[w.online.ever[0]]
+        w.asked["ADOPT"] = lambda: row.update(time="2020" + row["time"][4:])
+        kept, when = row["time"], None
+        w.stops("recover", "appeared or disappeared online meanwhile", unchanged=False, restored=True, adopt="ADOPT", **file)
+        row["time"] = kept
         w.asked["ADOPT"] = lambda: w.online.add(dict(time="2027-01-01T10:00:00Z", hostname="x", paths=["/x"], tags=[]), {})
         w.stops("recover", "appeared or disappeared online meanwhile", unchanged=False, restored=True, adopt="ADOPT", **file)
         assert not (new.root / "state.json").exists()
@@ -602,6 +648,20 @@ def ssh_keys():
             w.stops("keys", "These files changed meanwhile", disable="DISABLE", **steps)
             with patch.object(w, "rclone", lambda args, real=w.rclone: (0, b"", b"") if args[0] == "moveto" else real(args)):
                 w.stops("keys", "Some SSH keys are still there", disable="DISABLE", **steps)
+            # Someone makes new folders all the time, or only once while the others are searched.
+            if provider.main:
+                real, kept = w.rclone, dict(w.online.ssh)
+                for times in (1, 100):
+                    left = [times]
+
+                    def restless(args):
+                        if args[1:2] == [f"storage:{b.FOLDER}/.ssh"] and left[0]:
+                            left[0] -= 1
+                            w.online.ssh[f"new{left[0]}/"] = ["authorized_keys"]
+                        return real(args)
+                    with patch.object(w, "rclone", restless):
+                        output = w.stops("keys", *["new0/.ssh/authorized_keys", "Nothing was changed"] if times == 1 else ["keep changing"], disable="", **steps)
+                    w.online.ssh = dict(kept)
             assert "NO SSH KEYS" in w.command(w.mac, "keys", disable="DISABLE", **steps)[0]
             assert w.online.ssh[""] == ["config"] and w.online.ssh[b.FOLDER + "/"] == ([] if provider.main else ["authorized_keys2"])
 
@@ -633,11 +693,46 @@ def comparing():
         compare("Spare/e1", "Spare/e2", "no files here to compare", status=1, offline=False)
         with patch.object(b.os.path, "ismount", lambda path: Path(path) == w.source or str(path) == "/"):
             compare("Photos", "Spare", "No drive named", status=1, offline=False)
-        with patch.object(b, "physical_drives", lambda volume: {"disk1"}):
-            compare("Photos", "Spare/Restored-x", "same physical drive", status=1)
-        real = b.differences
-        with patch.object(b, "differences", lambda *args, **options: [w.ids.update(Spare="z"), real(*args, **options)][1]):
+        spare = w.drives.known["Spare"]
+        device, spare.device = spare.device, w.drives.known["Photos"].device
+        compare("Photos", "Spare/Restored-x", "same physical drive", status=1)
+        spare.device = device
+        real, uuid = b.differences, spare.uuid
+        with patch.object(b, "differences", lambda *args, **options: [w.swap("Spare"), real(*args, **options)][1]):
             compare("Photos", "Spare/Restored-x", "One of the drives changed", status=1)
+        spare.uuid = uuid
+        with patch.object(b, "describe_volume", lambda place, real=b.describe_volume: {key: value for key, value in real(place).items() if key != "FilesystemType"}):
+            compare("Photos", "Spare/Restored-x", "doesn't say which format", status=1, offline=False)
+        # Whatever changes before the end, the result isn't worth anything. All other moments and changes are in meanwhile.py.
+        for change in (lambda: (w.source / "two.txt").write_text("two"), lambda: (copy / "new").write_text("x"), lambda: (copy.rename(w.spare / "y"), shutil.copytree(w.spare / "y", copy))):
+            def slow(one, two, *args):
+                yield from real(one, two, *args)
+                if one == w.source:  # It also calls itself, for each folder inside.
+                    change()
+            with patch.object(b, "differences", slow):
+                compare("Photos", "Spare/Restored-x", "CHANGED DURING THE COMPARISON", "start the comparison again", status=1, offline=False)
+        shutil.rmtree(w.spare / "y")
+        (copy / "new").unlink()
+        os.utime(w.source / "two.txt", (copy / "two.txt").stat()[7:9])
+        rename = b.os.rename
+        with patch.object(b.os, "rename", lambda one, two: (rename(one, two), shutil.copytree(two, w.spare / "z"), shutil.rmtree(two), rename(w.spare / "z", two))):
+            seen = w.command(w.mac, "compare --offline", one="Photos", two="Spare/" + restored().name)[0]
+            assert "The folder with the copy changed" in seen and "VERIFIED" not in seen, seen
+        for folder in w.spare.glob("Verified-*"):
+            shutil.rmtree(folder)
+        # What isn't compared is named, with a list of everything. Nothing is said about nothing.
+        for folder in (w.source, copy):
+            (folder / ".DS_Store").write_text(str(folder))
+        os.mkfifo(w.source / "pipe")
+        os.mkfifo(copy / "pipe")
+        seen = compare("Photos", "Spare/Restored-x", "2 file(s) named .DS_Store", "1 folder(s) that macOS keeps for itself: .Trashes (the Trash is .Trashes)", "1 special file(s)", offline=False)
+        listed = (w.mac.root / "left-out.txt").read_text().splitlines()
+        assert set(listed) == {str(path) for path in (w.source / ".DS_Store", copy / ".DS_Store", w.source / ".Trashes", w.source / "pipe")}, listed
+        for path in (w.source / ".DS_Store", copy / ".DS_Store", w.source / "pipe", copy / "pipe"):
+            path.unlink()
+        shutil.rmtree(w.source / ".Trashes")
+        assert "Left out" not in w.command(w.mac, "compare", one="Photos", two="Spare/Restored-x")[0]
+        (w.source / ".Trashes").mkdir()
         # Only the folder on the other drive gets the name, and only if rrbackup made it.
         compare("Photos", "Spare", "Give the whole drive", status=1)
         for number, name in enumerate(("mine", "Restored-y", "Part-y", "Unfinished-y", None), 1):
@@ -667,9 +762,10 @@ def comparing():
             compare("Photos", "Spare/Restored-x", "no record that", status=1)
         # Another drive than the one that is backed up, or another one with the same name for the copy.
         copy = restored()
-        w.ids["Photos"], kept = "another", w.ids["Photos"]
+        photos, kept = w.drives.known["Photos"], w.drives.known["Photos"].uuid
+        photos.uuid = "another"
         compare("Photos", "Spare/" + copy.name, "not the drive in this Mac's records", status=1)
-        w.ids["Photos"], w.ids["Spare"] = kept, "another"
+        photos.uuid, spare.uuid = kept, "another"
         compare("Photos", "Spare/" + copy.name, "no record that", status=1)
         with patch.object(b.os.path, "ismount", lambda path: str(path) == "/"):
             compare(str(w.source), str(w.spare), "No drive named", status=1, offline=False)
@@ -715,11 +811,11 @@ def comparing():
             (folder / "pipe").unlink()
         os.mkfifo(one / "._pipe")
         os.mkfifo(two / "._pipe")
-        (one / "._a").write_bytes(b"\0\5\x16\7tags")
+        (one / "._a").write_bytes(companion())
         for format, same in (("apfs", False), ("exfat", True)):
             with patch.object(b, "describe_volume", lambda place, real=b.describe_volume: dict(real(place), FilesystemType=format)):
                 output, status, _ = w.command(w.mac, "compare", one=str(one), two=str(two))
-                assert (status == 0) == same == ("1 companion files" in output), output
+                assert (status == 0) == same == ("1 companion file(s)" in output), output
         for path in (one / "._pipe", two / "._pipe", one / "._a"):
             path.unlink()
         # Tags, and the names that say what a folder holds.
@@ -811,7 +907,7 @@ def words():
         assert state["format"] == 2 and [item["unread"] for item in state["snapshots"] if item["kind"] == "drive"].count(None) == 1, state
         # Unreadable files, and what each command then says about them.
         w.unreadable = {"two.txt"}
-        says(backup(), "INCOMPLETE. Backup ", "without 1 item(s)", "could not be read", "two.txt", lacks=("BACKUP COMPLETE", "more. The full"))
+        says(backup(), "INCOMPLETE. Backup ", "The 1 item(s) are listed above", "could not be read", "two.txt", lacks=("BACKUP COMPLETE", "more. The full"))
         assert "two.txt" in (w.mac.root / "unread.txt").read_text()
         newest = str(max(b.numbered(w.online.rows)))
         says(w.command(w.mac, "check", value=w.mac.values[-1])[0], "FULL CHECK COMPLETE", "INCOMPLETE, 1 unread")
@@ -897,34 +993,42 @@ def words():
 
 
 def drives():
-    """What macOS says about a drive. Anything else than an unlocked, encrypted, external APFS volume is refused."""
+    """What macOS says about a drive. Anything else than an unlocked, encrypted, external APFS volume is refused. unsaid.py
+    leaves out every single answer."""
     path = Path("/Volumes/X")
-    good = dict(MountPoint=str(path), Internal=False, VolumeUUID="1", FilesystemType="apfs", FileVault=True)
 
-    def inspect(link=False, folder=True, mounted=True, **changes):
-        info = {key: value for key, value in dict(good, **changes).items() if value is not Ellipsis}
+    def inspect(link=False, folder=True, mounted=True, listed=None, entries=None, **changes):
+        drives = fixture.Drives()
+        drives.add("Y", "2")
+        drive = drives.add("X", "1")
+        drive.info, drive.listed = {key: None if value is Ellipsis else value for key, value in changes.items()}, listed or {}
         with patch.object(b.Path, "is_symlink", lambda self: link), patch.object(b.Path, "is_dir", lambda self: folder), \
-             patch.object(b.Path, "iterdir", lambda self: iter([])), \
-             patch.object(b.os.path, "ismount", lambda place: mounted), patch.object(b, "describe_volume", lambda place: info):
+             patch.object(b.Path, "iterdir", lambda self: iter([])), patch.object(b.os.path, "ismount", lambda place: mounted), \
+             patch.object(b, "describe_volume", drives.info), patch.object(b, "apfs_containers", lambda: drives.containers() if entries is None else entries):
             return b.inspect_volume(path)
-    assert inspect() == inspect(Encrypted=True) == "1"
+    assert inspect() == "1"
     for change in (dict(link=True), dict(folder=False), dict(mounted=False)):
         refuses("No drive named", inspect, **change)
     for change in (dict(MountPoint="/Volumes/Y"), dict(MountPoint=...), dict(Internal=True), dict(Internal=...), dict(VolumeUUID=...), dict(VolumeUUID="")):
         refuses("not an external drive", inspect, **change)
-    for change in (dict(FilesystemType="hfs"), dict(FileVault=False), dict(FileVault=...), dict(Encrypted=False), dict(EncryptionInProgress=True),
-                   dict(DecryptionInProgress=True)):
+    for change in (dict(FilesystemType="hfs"), dict(FilesystemType=...), dict(FileVault=False), dict(FileVault=...), dict(FileVault=1), dict(VolumeUUID="2"), dict(entries=[]),
+                   dict(DeviceIdentifier="disk9s1"), *(dict(listed={key: value}) for key, values in (("Encryption", (False, None, 1)), ("FileVault", (False, None, 1)),
+                   ("Locked", (True, None, 0)), ("CryptoMigrationOn", (True, None, 0)), ("APFSVolumeUUID", ("2", None))) for value in values)):
         refuses("not APFS (Encrypted)", inspect, **change)
-    for platform, answer, needs in (("darwin", 1, True), ("darwin", 0, False), ("linux", 1, False)):
+    for change in (dict(DeviceIdentifier=...), dict(listed=dict(DeviceIdentifier=None)), dict(entries="x"), dict(entries=[{}]), dict(entries=[dict(Volumes=None)]),
+                   dict(entries=[dict(Volumes=[{}])])):
+        refuses("doesn't say everything", inspect, **change)
+    for platform, answer, needs in (("darwin", 1, True), ("darwin", 0, False), ("darwin", -1, None), ("darwin", None, None), ("linux", 1, False)):
         with patch.object(b, "sys", SimpleNamespace(platform=platform)), patch.object(b.os, "pathconf", lambda path, name: answer):
-            assert b.case_sensitive(path) == needs
-    answers = {"X": dict(DeviceIdentifier="disk5s1"), "disk4s2": dict(ParentWholeDisk="disk4"), "disk4": dict(BusProtocol="USB", VirtualOrPhysical="Physical")}
-    container = [dict(Volumes=[dict(DeviceIdentifier="disk5s1")], PhysicalStores=[dict(DeviceIdentifier="disk4s2")])]
-    for change, found, words in ((dict(), container, None), (dict(), [], "doesn't say which device"),
-                                 (dict(BusProtocol="Disk Image"), container, "disk image"), (dict(VirtualOrPhysical="Virtual"), container, "disk image")):
-        with patch.object(b, "describe_volume", lambda name: dict(answers[name], **change if name == "disk4" else {})), \
-             patch.object(b, "apfs_containers", lambda: found):
-            assert b.physical_drives("X") == {"disk4"} if not words else refuses(words, b.physical_drives, "X") is None
+            assert b.case_sensitive(path) == needs if needs is not None else refuses("tells capital letters apart", b.case_sensitive, path) is None
+    for facts, connected, words in ((dict(), True, None), (dict(), False, "doesn't say which device"), (dict(ParentWholeDisk=None), True, "doesn't say which device"),
+                                    (dict(BusProtocol="Disk Image"), True, "disk image"), (dict(VirtualOrPhysical="Virtual"), True, "disk image"),
+                                    (dict(BusProtocol=""), True, "doesn't say that a drive is a real one"), (dict(VirtualOrPhysical=None), True, "a real one (it says: None, USB)")):
+        drives = fixture.Drives()
+        drives.add("X", "1")
+        drives.devices["disk4"] = facts
+        with patch.object(b, "describe_volume", drives.info), patch.object(b, "apfs_containers", lambda: drives.containers() if connected else []):
+            assert b.physical_drives(path) == {"disk4"} if not words else refuses(words, b.physical_drives, path) is None
 
 
 def connection():

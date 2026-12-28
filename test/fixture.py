@@ -8,10 +8,12 @@ import re
 import secrets
 import select
 import socket
+import struct
 import subprocess
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 sys.dont_write_bytecode = True
 MAC = sys.platform == "darwin"
@@ -183,8 +185,57 @@ class Relay:
                 side.shutdown(socket.SHUT_RDWR)
 
 
+class Drives:
+    """What macOS says about drives. mac.py compares these answers with those of a real Mac. Each drive is on a device of its own,
+    unless a test puts it on another one's."""
+
+    def __init__(self):
+        self.known, self.devices = {}, {}  # The volumes by name, and their devices, such as disk4.
+
+    def add(self, name, uuid, device=None):
+        """The volume disk5s1 is in the container disk5, which is on disk4s2, a part of the device disk4."""
+        number = 4 + 2 * len(self.known)
+        self.known[name] = SimpleNamespace(uuid=uuid, device=device or f"disk{number}", volume=f"disk{number + 1}s1", info={}, listed={})
+        self.devices.setdefault(device or f"disk{number}", {})
+        return self.known[name]
+
+    def info(self, path):
+        """diskutil info -plist, for a volume by its path, or for a device by its name."""
+        if isinstance(path, str) and "/" not in path:
+            whole = path.partition("s2")[0]
+            return dict(dict(DeviceIdentifier=path, ParentWholeDisk=whole, WholeDisk=path == whole, BusProtocol="USB", VirtualOrPhysical="Physical",
+                             Internal=False), **self.devices[whole])
+        drive = self.known.get(Path(path).name)
+        if not drive:
+            raise subprocess.CalledProcessError(1, ["/usr/sbin/diskutil", "info", "-plist", str(path)], b"", b"Could not find disk")
+        return dict(dict(MountPoint=str(path), Internal=False, FilesystemType="apfs", FileVault=True, Encryption=True, Locked=False,
+                         DeviceIdentifier=drive.volume, ParentWholeDisk=drive.volume[:-2], VolumeName=Path(path).name, VolumeUUID=drive.uuid,
+                         BusProtocol="USB", VirtualOrPhysical="Unknown"), **drive.info)
+
+    def containers(self):
+        """diskutil apfs list -plist. The volumes on one device are in one container here."""
+        found = {}
+        for name, drive in self.known.items():
+            found.setdefault(drive.device, []).append((drive.volume[:-2], dict(dict(
+                DeviceIdentifier=drive.volume, Name=name, APFSVolumeUUID=drive.uuid, Encryption=True, FileVault=True, Locked=False,
+                CryptoMigrationOn=False, Roles=[]), **drive.listed)))
+        return [dict(ContainerReference=volumes[0][0], PhysicalStores=[dict(DeviceIdentifier=device + "s2")], Volumes=[volume for _, volume in volumes])
+                for device, volumes in found.items()]
+
+
 def passwords():
     return {name: b.new_password(name) for name in b.NAMES}
+
+
+def companion(*parts, magic=0x00051607, version=0x00020000, count=None, shift=0, more=b""):
+    """A file in which macOS keeps tags on a drive that can't store them. Each part has a number and its contents."""
+    parts = parts or ((9, b"tags" * 9), (2, b"fork"))
+    place = 26 + 12 * len(parts)
+    head = struct.pack(">II16xH", magic, version, len(parts) if count is None else count)
+    for kind, body in parts:
+        head += struct.pack(">III", kind, place + shift, len(body))
+        place += len(body)
+    return head + b"".join(body for _, body in parts) + more
 
 
 def random_file(path, count):

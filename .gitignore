@@ -6,4 +6,4 @@ state.json
 *.dmg
 .env
 offline/
-offline-unfinished/
+offline-unfinished.*/

@@ -4,9 +4,8 @@ import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
-import zlib
 
-from fixture import MAC, TOOLS, b
+from fixture import MAC, TOOLS, Drives, b
 
 config = json.loads(os.environ["RRBACKUP_TEST"])
 
@@ -25,7 +24,7 @@ b.TOOLS = TOOLS
 b.PARTS = config.get("parts", 3)
 if MAC and config.get("separate"):
     # All drives of these tests are on one disk image. test/mac.py looks at the real devices.
-    b.physical_drives = lambda volume: {str(volume)}
+    b.physical_drives, b.devices = lambda volume: {str(volume)}, lambda volumes: {str(b.VOLUMES / volume["Name"]) for volume, _ in volumes}
 if config.get("hidden_keys"):
     # The test server shows a folder without read permission as empty. A real OpenSSH server refuses to list it.
     b.Box.login_keys = lambda box, folder="", listed=False: None
@@ -44,17 +43,13 @@ if not MAC:
     os.path.ismount = lambda path: Path(path).parent == b.VOLUMES and os.path.isdir(path)
     b.case_sensitive = lambda path: path.name.startswith("Case ")
 
-    def device(name):
+    def drives():
         """Every drive is a device of its own, unless the test puts all of them on one."""
-        return "disk1" if config.get("together") else f"disk{zlib.crc32(name.encode())}"
-
-    def describe_volume(path):
-        if isinstance(path, str):
-            return dict(ParentWholeDisk=path.partition("s2")[0], VirtualOrPhysical="Physical", BusProtocol="USB")
-        return dict(MountPoint=str(path), Internal=False, FilesystemType="apfs", FileVault=True,
-                    DeviceIdentifier="volume of " + path.name, VolumeUUID=(path.parent / ("." + path.name)).read_text())
-    b.apfs_containers = lambda: [
-        dict(Volumes=[dict(DeviceIdentifier="volume of " + p.name)], PhysicalStores=[dict(DeviceIdentifier=device(p.name) + "s2")])
-        for p in b.VOLUMES.iterdir() if p.is_dir()]
-    b.describe_volume = describe_volume
+        found = Drives()
+        for path in sorted(b.VOLUMES.iterdir()):
+            if path.is_dir():
+                found.add(path.name, (path.parent / ("." + path.name)).read_text(), "disk1" if config.get("together") else None)
+        return found
+    b.describe_volume = lambda path: drives().info(path)
+    b.apfs_containers = lambda: drives().containers()
 b.main()

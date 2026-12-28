@@ -25,7 +25,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixture import b
+from fixture import Drives, b
 
 HETZNER, HOSTBRR = b.PROVIDERS["hetzner"], b.PROVIDERS["hostbrr"]
 ZONES = ("UTC", "America/Denver", "Europe/Berlin", "Asia/Kolkata", "Pacific/Auckland")
@@ -66,8 +66,14 @@ def tree(path, managed=True):
         for name in folders + files:
             item = place / name
             found[str(item.relative_to(path))] = ("link", os.readlink(item)) if item.is_symlink() else \
-                ("dir", "") if item.is_dir() else ("file", item.read_bytes().decode("latin-1"))
+                ("dir", "") if item.is_dir() else ("fifo", "") if item.is_fifo() else ("file", item.read_bytes().decode("latin-1"), item.stat().st_mtime_ns)
     return found
+
+
+def date(moment):
+    """How restic writes a date: in the Mac's time zone, to the nanosecond."""
+    text = datetime.datetime.fromtimestamp(moment // 10 ** 9, datetime.timezone.utc).astimezone().isoformat()
+    return f"{text[:19]}.{moment % 10 ** 9:09}".rstrip("0").rstrip(".") + text[19:]
 
 
 class Online:
@@ -99,7 +105,7 @@ class Online:
         """Whether anything is gone that this backup needs, or only this part of it."""
         root = self.rows[sid]["paths"][0] + "/"
         return any(kind == "file" and body in self.lost and (not wanted or (path[len(root):] + "/").startswith(wanted + "/"))
-                   for path, (kind, body) in self.rows[sid]["files"].items())
+                   for path, (kind, body, *_) in self.rows[sid]["files"].items())
 
     def notes(self, sid):
         return [other for other, row in self.rows.items() if "of-" + sid in row["tags"]]
@@ -150,7 +156,7 @@ class World:
         self.pw = {name: b.new_password(name) for name in b.NAMES}
         self.online = Online()
         self.clock = datetime.datetime(2026, 12, 25, 12, tzinfo=datetime.timezone.utc)
-        self.ids, self.unreadable = {}, set()
+        self.drives, self.unreadable = Drives(), set()
         for name in ("Photos", "Spare", "Records"):
             self.drive(name)
         self.source, self.spare = self.volumes / "Photos", self.volumes / "Spare"
@@ -164,9 +170,16 @@ class World:
         self.read, self.whole = set(), set()  # The parts that this command has downloaded. The folders with a finished restore of everything.
         self.questions, self.slip = [], None  # Every question of this command. The number of the one that gets a wrong answer, and that answer.
 
-    def drive(self, name):
+    def drive(self, name, device=None):
         (self.volumes / name).mkdir(parents=True)
-        self.ids[name] = os.urandom(8).hex()
+        self.drives.add(name, os.urandom(8).hex(), device)
+
+    def swap(self, name):
+        """Another drive with the same name takes the place of this one."""
+        self.drives.known[name].uuid = os.urandom(8).hex()
+
+    def uuid(self, name):
+        return self.drives.known[name].uuid
 
     def fill(self):
         (self.source / "Trips").mkdir(exist_ok=True)
@@ -259,7 +272,8 @@ class World:
         top = [dict(Name=".ssh", Path=".ssh", IsDir=True)] * ("" in ssh and place == "storage:")
         if self.online.empty and not (top or place == "storage:"):
             return 3, b"", b"not found"
-        inside = [] if self.online.empty else [dict(Name=name, Path=name, IsDir=True) for name in ("backup", b.FOLDER)[:1 + ssh.get("main", 0)]]
+        folders = ["backup", b.FOLDER][:1 + ssh.get("main", 0)] + [name[:-1] for name in ssh if name.endswith("/") and name[:-1] != b.FOLDER]
+        inside = [] if self.online.empty else [dict(Name=name, Path=name, IsDir=True) for name in folders]
         return 0, json.dumps(top + inside).encode(), b""
 
     def restic(self, command, *args):
@@ -278,7 +292,7 @@ class World:
             broken = met[0]
             return 1, b"", f"rclone: ERROR : snapshots/{broken}: Didn't finish: failed to authenticate decrypted block - bad password?\n".encode() * 3
         if command == "snapshots":
-            rows = [{key: value for key, value in row.items() if key != "files"} for sid, row in online.rows.items() if not named or sid in named]
+            rows = [{key: value for key, value in row.items() if key not in ("files", "dates")} for sid, row in online.rows.items() if not named or sid in named]
             return 0, json.dumps(rows).encode(), b""
         if command == "list":
             truth(args[0] != "packs" or "--no-cache" in args, "restic would delete this Mac's copies of what is gone online")
@@ -299,9 +313,9 @@ class World:
 
     def store(self, args):
         options = {name: [args[i + 1] for i, arg in enumerate(args) if arg == name] for name in ("--tag", "--exclude", "--host", "--time")}
-        source, files, errors = Path(args[-1]), {}, b""
+        source, files, errors, dates = Path(args[-1]), {}, b"", {}
         if source.is_file():
-            files = {str(source): ("file", source.read_bytes().decode("latin-1"))}
+            files = {str(source): ("file", source.read_bytes().decode("latin-1"), source.stat().st_mtime_ns)}
         else:
             for name, item in tree(source, managed=False).items():
                 path = str(source / name)
@@ -312,13 +326,16 @@ class World:
                                               error=dict(message="denied"))).encode() + b"\n"
                     continue
                 files[path] = item
+        for path in files:
+            info = os.lstat(path)
+            dates[path] = info.st_mtime_ns, info.st_ctime_ns
         self.clock += datetime.timedelta(seconds=1)
-        count = sum(kind != "dir" for kind, _ in files.values())
+        count = sum(kind != "dir" for kind, *_ in files.values())
         summary = dict(total_files_processed=count, total_bytes_processed=count, files_new=count, files_changed=0, data_added=1)
         # restic takes a date in the Mac's time zone, and stores each date together with its zone.
         when = datetime.datetime.fromisoformat(options["--time"][0]) if options["--time"] else self.clock
         sid = self.online.add(dict(time=when.astimezone().isoformat(timespec="microseconds"), hostname=options["--host"][0],
-                                   paths=[str(source)], tags=options["--tag"], summary=summary), files)
+                                   paths=[str(source)], tags=options["--tag"], summary=summary, dates=dates), files)
         answer = dict(summary, message_type="summary", snapshot_id=sid)
         return 3 if errors else 0, json.dumps(answer).encode() + b"\n", errors
 
@@ -336,11 +353,13 @@ class World:
 
     def listing(self, args):
         sid, places = args[0], args[1:]
-        lines = [json.dumps(dict(struct_type="snapshot", id=sid))]
-        for path, (kind, body) in self.online.rows[sid]["files"].items():
-            if any(path == place or path.rsplit("/", 1)[0] == place for place in places):
-                lines.append(json.dumps(dict(struct_type="node", message_type="node", path=path, name=path.rsplit("/", 1)[1],
-                                             type={"link": "symlink"}.get(kind, kind), size=len(body), mtime="2026-01-01T00:00:00Z")))
+        lines = [json.dumps(dict(struct_type="snapshot", message_type="snapshot", id=sid))]
+        for path, (kind, body, *_) in self.online.rows[sid]["files"].items():
+            if not places or any(path == place or path.rsplit("/", 1)[0] == place for place in places):
+                modified, changed = self.online.rows[sid]["dates"][path]
+                item = dict(struct_type="node", message_type="node", path=path, name=path.rsplit("/", 1)[1], type={"link": "symlink"}.get(kind, kind),
+                            mtime=date(modified), atime=date(modified), ctime=date(changed))
+                lines.append(json.dumps(dict(item, size=len(body)) if kind == "file" else item))
         return 0, "\n".join(lines).encode(), b""
 
     def bring_back(self, args):
@@ -350,7 +369,7 @@ class World:
         exact = re.sub(r"\\(.)", r"\1", wanted) if wanted else ""
         files = {path[len(root):]: item for path, item in self.online.rows[sid]["files"].items() if path.startswith(root + "/")}
         failed = False
-        for path, (kind, body) in sorted(files.items()):
+        for path, (kind, body, *when) in sorted(files.items()):
             if wanted and path != exact and not path.startswith(exact + "/"):
                 continue
             if kind == "file" and body in self.online.lost:
@@ -364,6 +383,7 @@ class World:
                 place.symlink_to(body)
             else:
                 place.write_bytes(b"garbage" if self.online.damaged else body.encode("latin-1"))
+                os.utime(place, ns=(when[0], when[0]))
             self.step()
         return (1, b"", b"damaged") if self.online.damaged or failed else (0, b"", b"")
 
@@ -446,15 +466,14 @@ class World:
 @contextlib.contextmanager
 def simulated(world):
     """The parts of macOS that rrbackup asks."""
-    def describe(path):
-        path = Path(path)
-        return dict(MountPoint=str(path), Internal=False, FilesystemType="apfs", FileVault=True, DeviceIdentifier=path.name,
-                    VolumeUUID=world.ids[path.name])
+    # rrbackup waits two seconds before it compares, because some drives store dates only that exactly. This one is exact.
+    clock = SimpleNamespace(time=time.time, monotonic=time.monotonic, sleep=lambda seconds: None)
     nothing = dict.fromkeys(("check_tools", "stay_awake", "clear_clipboard", "require_mac"), lambda: None)
     with contextlib.ExitStack() as stack:
-        for name, value in dict(nothing, VOLUMES=world.volumes, describe_volume=describe, case_sensitive=lambda path: False,
+        for name, value in dict(nothing, VOLUMES=world.volumes, describe_volume=lambda path: world.drives.info(path), time=clock,
+                                apfs_containers=lambda: world.drives.containers(), case_sensitive=lambda path: False,
                                 verified_key=lambda scan, pin: "key", filevault_on=lambda: True,
-                                physical_drives=lambda volume: {str(volume)}, PARTS=2).items():
+                                PARTS=2).items():
             stack.enter_context(patch.object(b, name, value))
         stack.enter_context(patch.object(b.os.path, "ismount", lambda path: Path(path).parent == world.volumes and os.path.isdir(path)))
         yield
@@ -524,7 +543,7 @@ def judge(world, mac, text, output, before, facts, online, there, chosen=None, w
         name = output.split("Write this line in your record:\n")[1].split("  on ")[0].strip()
         copied = world.spare / name
         truth(copied.stat().st_ino in world.whole, f"{name} is called an offline copy, but it isn't from a finished restore of everything")
-        truth(mac.state()["uuid"] == world.ids["Photos"], "An offline copy of a drive that isn't the one in the records")
+        truth(mac.state()["uuid"] == world.uuid("Photos"), "An offline copy of a drive that isn't the one in the records")
         truth(tree(copied, managed=False) == tree(world.source), "OFFLINE COPY VERIFIED, but the copy differs")
     if "The newest in it: " in output:
         truth(output.split("The newest in it: ")[1].splitlines()[0][-8:] == online.newest()[:8], "The newest backup in the inventory is another one")
@@ -734,7 +753,7 @@ class Story:
                 folder = folder.rename(folder.with_name("My copy"))  # The person may rename it. It is still the same folder.
             output, status, _ = self.act(mac, "compare --offline", one="Photos", two=f"Spare/{folder.name}")
             folder, = self.w.spare.iterdir()
-            if mac.state()["uuid"] != self.w.ids["Photos"]:
+            if mac.state()["uuid"] != self.w.uuid("Photos"):
                 truth("is not the drive in this Mac's records" in output and "SAME" not in output, "Compared with another drive")
                 return
             same = tree(self.w.source) == tree(folder, managed=False)
@@ -759,7 +778,7 @@ class Story:
         before = tree(self.w.spare, managed=False)
         output, status, _ = self.act(mac, "compare --offline", one="Photos", two=str(folder.relative_to(self.w.volumes)))
         truth(status and "STOP" in output and "VERIFIED" not in output and tree(self.w.spare, managed=False) == before, "A folder that isn't a whole backup is accepted")
-        if self.w.source.exists() and any(kind == "file" for kind, _ in before.values()):
+        if self.w.source.exists() and any(kind == "file" for kind, *_ in before.values()):
             truth("SAME." in self.act(mac, "compare", one="Photos", two=str(folder.relative_to(self.w.volumes)))[0], "A plain comparison works with any folder")
 
     def do_snapshot(self):
@@ -803,7 +822,7 @@ class Story:
 
     def do_lose_file(self):
         """The contents of one file are gone online, or come back. Everything else can still be restored."""
-        lost, stored = self.w.online.lost, {body for row in self.w.online.rows.values() for kind, body in row["files"].values() if kind == "file"}
+        lost, stored = self.w.online.lost, {body for row in self.w.online.rows.values() for kind, body, *_ in row["files"].values() if kind == "file"}
         if lost:
             lost.clear()
         elif stored:
@@ -961,7 +980,7 @@ class Story:
     def do_nested(self):
         path = self.w.source / str(self.w.source)[1:] / "two.txt"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("nested")
+        path.write_text("nested" + str(self.r.random()))
         self.w.log.append(f"the drive holds {path.relative_to(self.w.source)}")
 
     def do_unreadable(self):
@@ -969,7 +988,7 @@ class Story:
         self.w.log.append(f"unreadable: {self.w.unreadable}")
 
     def do_replace(self):
-        self.w.ids["Photos"] = os.urandom(8).hex()
+        self.w.swap("Photos")
 
     def do_damage(self):
         self.w.online.damaged = set() if self.w.online.damaged else {"x"}
@@ -985,7 +1004,7 @@ class Story:
         self.w.online.broken.clear()
         for sid, row in self.deleted:
             self.w.online.rows[sid] = row
-        if not any(kind == "file" for kind, _ in tree(self.w.source).values()):  # rrbackup refuses to back up an empty drive.
+        if not any(kind == "file" for kind, *_ in tree(self.w.source).values()):  # rrbackup refuses to back up an empty drive.
             (self.w.source / "one more.txt").write_text("1")
         for mac in self.w.macs:
             # The newest value on paper, the one before it, and then the way back that the guide describes.

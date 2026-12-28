@@ -10,13 +10,14 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 import unicodedata
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import docs
-from fixture import Terminal, b
+from fixture import Drives, Terminal, b
 from scenarios import MacVolumes, attribute
 
 if sys.platform != "darwin" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
@@ -162,6 +163,56 @@ def drives():
     print("PASS encrypted drives and 270-bit drive passwords")
 
 
+def answers():
+    """The tests on other computers use fixture.Drives in place of diskutil. A real Mac has to say the same things in the same way."""
+    header = Path(shell("xcrun --show-sdk-path").strip()) / "System/Library/Frameworks/IOKit.framework/Headers/storage/IOStorageProtocolCharacteristics.h"
+    names = set(re.findall(r'#define kIOPropertyPhysicalInterconnectType\w+\s+"([^"]+)"', header.read_text(errors="replace")))
+    print("Apple's names for how a drive is connected:", sorted(names))
+    assert set(b.CONNECTIONS) <= names and names - set(b.CONNECTIONS) <= {"ATAPI", "Virtual Interface"}, names
+    with tempfile.TemporaryDirectory() as folder:
+        volumes, like = MacVolumes(Path(folder).resolve()), Drives()
+        try:
+            drive = volumes.make("Answers")
+            like.add("Answers", "")
+            (entry, container), = b.apfs_volumes("APFSVolumeUUID", b.describe_volume(drive)["VolumeUUID"])
+            whole = container["PhysicalStores"][0]["DeviceIdentifier"]
+            pairs = dict(volume=(like.info("/Volumes/Answers"), b.describe_volume(drive)), part=(like.info("disk4s2"), b.describe_volume(whole)),
+                         container=(like.containers()[0], container), entry=(like.containers()[0]["Volumes"][0], entry))
+            for what, (ours, real) in pairs.items():
+                print(f"What macOS says about a {what}:", {key: value for key, value in real.items() if key != "Volumes"})
+                other = {key: (value, real.get(key)) for key, value in ours.items() if type(real.get(key)) is not type(value)}
+                assert not other, f"macOS answers differently about a {what}: {other}"
+            differing = {key: (value, entry[key]) for key, value in pairs["entry"][0].items() if key not in ("DeviceIdentifier", "APFSVolumeUUID") and entry[key] != value}
+            assert not differing, differing
+            assert b.describe_volume(b.describe_volume(whole)["ParentWholeDisk"])["WholeDisk"] is True
+            # Until macOS has encrypted everything, the drive isn't accepted.
+            with open(volumes.plain / "data", "wb") as file:
+                for _ in range(96):
+                    file.write(os.urandom(1 << 24))
+            uuid, seen = b.describe_volume(volumes.plain)["VolumeUUID"], []
+            subprocess.run(["diskutil", "apfs", "encryptVolume", uuid, "-user", "disk", "-stdinpassphrase"], input=b.new_password("Drive").encode(), check=True,
+                           stdout=subprocess.DEVNULL)
+            for _ in range(3000):
+                (entry, _), = b.apfs_volumes("APFSVolumeUUID", uuid)
+                try:
+                    accepted = b.inspect_volume(volumes.plain) == uuid
+                except b.Stop:
+                    accepted = False
+                (after, _), = b.apfs_volumes("APFSVolumeUUID", uuid)
+                state = {key: entry.get(key) for key in ("Encryption", "FileVault", "Locked", "CryptoMigrationOn")}
+                if state not in seen:
+                    seen.append(state)
+                assert accepted <= (after["Encryption"] and not after["CryptoMigrationOn"]), (entry, after)
+                if accepted:
+                    break
+                time.sleep(.1)
+            print("While macOS encrypts a drive, it says:", *seen, sep="\n  ")
+            assert accepted, "macOS didn't finish encrypting the drive"
+        finally:
+            volumes.close()
+    print("PASS the answers of macOS")
+
+
 def foreign_drive():
     """A copy from a drive in another format, like the one that step 4 makes, is compared correctly."""
     with tempfile.TemporaryDirectory() as folder:
@@ -178,6 +229,8 @@ def foreign_drive():
             assert (old / "Trips/._caf\u00e9.txt").exists(), list((old / "Trips").iterdir())
             shutil.copytree(old, new, ignore=shutil.ignore_patterns("._*", *b.SKIPPED))
             attribute(new / "Trips/caf\u00e9.txt", "blue")
+            for place in (old, new):
+                subprocess.run(["xattr", "-wx", "com.apple.ResourceFork", "00" * 300, str(place / "Trips/caf\u00e9.txt")], check=True)
 
             def compare(status, text):
                 terminal = Terminal([str(PLACE / "rrbackup"), "compare"], env)
@@ -186,7 +239,7 @@ def foreign_drive():
                 seen = terminal.finish()
                 assert terminal.status == status and text in seen, seen
                 return seen
-            assert "1 companion files" in compare(0, "SAME. All 1 files")
+            assert "1 companion file(s)" in compare(0, "SAME. All 1 files")
             # A file of one's own can have such a name too.
             for name_of_file in ("note", "._note"):
                 (old / "Trips" / name_of_file).write_text("mine")
@@ -239,7 +292,7 @@ def offline_copy():
             describe = b.describe_volume
 
             def as_if_real(item):
-                return {key: value for key, value in describe(item).items() if key not in ("BusProtocol", "VirtualOrPhysical")}
+                return dict(describe(item), BusProtocol="USB", VirtualOrPhysical="Physical")
             with patch.object(b, "describe_volume", as_if_real):
                 assert b.physical_drives(source) == b.physical_drives(same) != b.physical_drives(other)
                 refuses("no record that Restored-x is a finished restore", compare, other)
@@ -320,7 +373,7 @@ def install_again():
 
 
 failed = []
-for test in (installed, own_programs, tags, ordinary_use, drives, foreign_drive, offline_copy, updates, install_again):
+for test in (installed, own_programs, tags, ordinary_use, drives, answers, foreign_drive, offline_copy, updates, install_again):
     try:
         test()
     except Exception:

@@ -1,6 +1,8 @@
 """Check the guides against the program. With --write, first update the SHA-256 values in install.sh."""
 import ast
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import os
 from pathlib import Path
 import re
 import shlex
@@ -28,19 +30,28 @@ def digest(name):
     return hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
 
 
+def own_files():
+    """Every file of this repository, apart from the installer, which holds the list of the others."""
+    names = {str(path.relative_to(ROOT)) for path in ROOT.rglob("*") if path.is_file() or path.is_symlink()}
+    return {name for name in names if not name.startswith((".git/", "offline/", "tools/")) and "__pycache__" not in name
+            and Path(name).name not in (".DS_Store", "install.sh")}
+
+
 def check_sums():
-    """install.sh holds the SHA-256 of the program and of every page, so that checking it checks them all."""
-    path = ROOT / "install.sh"
+    """install.sh holds the SHA-256 of every other file, so that checking it checks them all."""
+    path, files = ROOT / "install.sh", own_files()
+    if (ROOT / ".git").exists():
+        known = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--cached", "--others", "--exclude-standard"], check=True,
+                               capture_output=True, text=True).stdout.split("\0")
+        assert files | {"install.sh"} == set(filter(None, known)), "This folder holds files that aren't part of the repository"
+    assert not any(re.search(r"\s", name) for name in files), "install.sh can't list a name with a space"
     text = path.read_text()
-    listed = dict(re.findall(r"(?m)^\$(SUM_\w+) (\S+\.(?:py|md))$", text))
-    pages = {str(page.relative_to(ROOT)) for page in ROOT.rglob("*.md")}
-    assert set(listed.values()) == pages | {"backup.py"}, f"install.sh checks {sorted(listed.values())}"
-    for name, file in listed.items():
-        text, count = re.subn(rf"(?m)^{name}=\S+$", f"{name}={digest(file)}", text)
-        assert count == 1, f"install.sh must hold the SHA-256 of {file} once"
+    listed = "".join(f"{digest(name)} {name}\n" for name in sorted(files))
+    new, count = re.subn(r'(?m)^FILES="\n[^"]*"$', f'FILES="\n{listed}"', text)
+    assert count == 1, "install.sh must hold one list of files"
     if "--write" in sys.argv:
-        path.write_text(text)
-    assert path.read_text() == text, "A SHA-256 in install.sh is out of date. Run: python3 test/docs.py --write"
+        path.write_text(new)
+    assert path.read_text() == new, "The list of files in install.sh is out of date. Run: python3 test/docs.py --write"
 
 
 def spellings(value):
@@ -56,7 +67,7 @@ def check_folder(pages):
     with tempfile.TemporaryDirectory() as place:
         kit = Path(place) / "kit"
         text = (ROOT / "install.sh").read_text()
-        needed = re.findall(r"(?m)^\$SUM_\w+ (\S+)$", text)
+        needed = sorted(own_files())
         for name in needed + ["install.sh"]:
             (kit / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / name, kit / name)
@@ -68,24 +79,54 @@ def check_folder(pages):
             needed.append("offline/" + file)
         (kit / "install.sh").write_text(text)
 
-        def check(*options):
-            return subprocess.run(["sh", str(kit / "install.sh"), *options], capture_output=True, text=True)
+        def check(*options, folder=kit):
+            return subprocess.run(["sh", str(folder / "install.sh"), *options], capture_output=True, text=True)
         assert check("--check").stdout.startswith("FOLDER COMPLETE. ") and not check("--check").returncode, check("--check")
         for wrong in (("--chek",), ("--check", "x"), ("",)):
             assert "Unknown option" in check(*wrong).stderr and check(*wrong).returncode == 1, wrong
-        for name in needed:
-            path, aside = kit / name, Path(place) / "aside"
+        def try_file(name):
+            """Each file gets a copy of the folder for itself, so that several can be tried at the same time."""
+            place = Path(tempfile.mkdtemp(dir=kit.parent))
+            own = place / "kit"
+            shutil.copytree(kit, own)
+            path, aside = own / name, place / "aside"
             path.rename(aside)
             changes = {"missing": lambda: None, "changed": lambda: path.write_bytes(aside.read_bytes() + b"x"),
                        "empty": path.touch, "link": lambda: path.symlink_to(aside)}
             for change, act in changes.items():
                 act()
-                for options in (("--check",),) + (() if name.startswith("offline") else ((), ("--save-downloads",))):
-                    done = check(*options)
-                    assert done.returncode == 1 and f"STOP: {name} is missing or not the expected file" in done.stderr \
-                        and "FOLDER COMPLETE" not in done.stdout, (name, change, options, done)
+                said = "Unexpected link at" if change == "link" else f"STOP: {name} is missing or not the expected file"
+                # Every way to run it looks at the folder first. Only --check needs the downloads.
+                for options in (("--check",),) + (((), ("--save-downloads",), ("--replace",)) if change == "changed" and "offline" not in name else ()):
+                    done = check(*options, folder=own)
+                    assert done.returncode == 1 and said in done.stderr and "FOLDER COMPLETE" not in done.stdout, (name, change, options, done)
                 path.unlink(missing_ok=True)
-            aside.rename(path)
+            return name
+        with ThreadPoolExecutor(os.cpu_count()) as pool:
+            assert list(pool.map(try_file, needed)) == needed
+        # Nothing else may be in it, wherever it is and whatever it is called. Only Finder's own files don't matter.
+        for name in ("extra.txt", "hetzner/notes.md", "test/json.py", ".github/x", "offline/restic", "offline-unfinished.abc/restic.bz2", "new/",
+                     "backup.py ", "Backup.py.txt", "README", "test/__pycache__/x.pyc", ".git/config", "a\nbackup.py", "sp ace", "*", "hetzner/.DS_Store/"):
+            path = kit / name
+            (path if name.endswith("/") else path.parent).mkdir(parents=True, exist_ok=True)
+            if not name.endswith("/"):
+                path.write_text("x")
+            for options in (("--check",), (), ("--save-downloads",), ("--replace",)):
+                done = check(*options)
+                assert done.returncode == 1 and "doesn't belong in this folder" in done.stderr and not done.stdout, (name, options, done)
+            path.rmdir() if name.endswith("/") else path.unlink()
+            while path.parent != kit and not any(path.parent.iterdir()):
+                path = path.parent
+                path.rmdir()
+        for name in (".DS_Store", "hetzner/.DS_Store", "offline/.DS_Store"):
+            (kit / name).write_text("x")
+        assert not check("--check").returncode, check("--check")
+        for folder in ("test", "hetzner", ".github", "offline"):
+            (kit / folder).rename(Path(place) / "elsewhere")
+            (kit / folder).symlink_to(Path(place) / "elsewhere")
+            assert "Unexpected link" in check("--check").stderr and "Unexpected link" in check().stderr
+            (kit / folder).unlink()
+            (Path(place) / "elsewhere").rename(kit / folder)
         (kit / "offline").rename(Path(place) / "elsewhere")
         assert check("--check").returncode == 1
         (kit / "offline").symlink_to(Path(place) / "elsewhere")
