@@ -455,7 +455,7 @@ def no_false_alarm(world, output, evidence, online, there):
         first = text.splitlines()[0]
         true = [reason for words, reason in {
             "This login also accepts SSH keys": world.had_keys,
-            "This login has a folder for SSH keys that can't be read": "" in world.online.ssh,
+            "This login has a folder for SSH keys that can't be read": world.online.ssh.get("") == "unreadable" or world.was_cut,
             "an entry about a backup is damaged online": re.sub(".*read: |[.].*", "", first) in {sid[:8] for sid in online.broken},
             "these backups are on record but are missing": bool(ids) and set(ids) <= {sid[:8] for sid in evidence if sid not in there},
             "gone, although the notes about them are still there": outlived,
@@ -476,6 +476,7 @@ def judge(world, mac, text, output, before, evidence, online, there, chosen=None
     """Compare what rrbackup said with what really happened. before is what this Mac's records said, evidence is what any
     record at hand said, and there is what was online."""
     command, now = text.split()[0], mac.known()
+    truth(not re.search(r"(?<![\d,])0 (companion|backup)", output), "Something is said about nothing")
     no_false_alarm(world, output, evidence, online, there)
     # These two go by the records that the person's value proves. All others have to look at everything they can find.
     if command in ("backup", "check") and "--data-only" not in text:
@@ -559,6 +560,7 @@ class Story:
         before, there, all_of_it = mac.known(), online.there(), self.everything(mac)
         evidence = mac.evidence(online.repository, Path(answers["file"]).parent if "file" in answers else None)
         output, status, cut = w.command(mac, text, stop_at=cut, **answers)
+        w.was_cut = bool(cut)
         if w.declined or "Nothing was changed" in output:
             truth(status and "STOP" in output, "The person said no, or rrbackup says that nothing was changed, but it went on")
             truth(self.everything(mac) == all_of_it, "Something was changed")

@@ -468,7 +468,8 @@ def another_mac():
         w.stops("recover", "does not match the online backup", **file)
         w.online.rows.popitem()
         for answer in ("", "adopt"):
-            assert not w.command(new, "recover", adopt=answer, **{key: file[key] for key in ("file", "with_it")})[1]
+            output, status, _ = w.command(new, "recover", adopt=answer, **{key: file[key] for key in ("file", "with_it")})
+            assert not status and "WARNING" not in output and "Other records know" not in output, output
             assert not (new.root / "state.json").exists()
         output = w.command(new, "recover", adopt="ADOPT", **{key: file[key] for key in ("file", "with_it")})[0]
         assert "continues the backup" in output and (new.root / "state.json").read_bytes() == path.read_bytes(), output
@@ -906,7 +907,7 @@ def connection():
     # Three failures of the same stored file prove damage. A restore continues with what it can do without that file.
     for name in ("data/ab/abcd", "snapshots/abcd", "index/abcd", "keys/abcd", "config"):
         text = f"rclone: 2026/12/28 09:22:33 ERROR : {name}: Didn't finish writing GET request (wrote 0/9 bytes): failed to authenticate decrypted block - bad password?\n"
-        for lines, ever in ((text * 2 + "fine\n", True), (text * 3, True), (text, True), ("Load(<data>) failed, retrying after 1s\nother\n", False)):
+        for lines, ever in ((text * 2 + "Load(<x>) again\nfine\n", True), (text * 3, True), (text, True), ("Load(<data>) failed, retrying after 1s\nother\n", False)):
             for command in ("check", "restore", "list"):
                 process = Mock(stderr=io.BytesIO(lines.encode()), stdin=io.BytesIO(), stdout=io.BytesIO(b"answer"), wait=lambda: 0)
                 box = b.Box(HETZNER, {}, "x")
@@ -924,6 +925,7 @@ def connection():
                     else:
                         assert act(command) == (b"answer" if command == "list" else 0)
                 assert process.kill.called == (lines == text * 3 and final) and "ERROR" not in shown.getvalue(), (name, command, lines)
+                assert shown.getvalue().count("DAMAGED: ") == ever and "Load(<x>)" not in shown.getvalue(), shown.getvalue()
                 assert ("DAMAGED: " + name[:20] in shown.getvalue()) == ever and ("for up to 15 minutes, then continuing" in shown.getvalue()) == (ever and not final)
                 assert ("Trying again for up to 15 minutes" in shown.getvalue()) == (not ever and command == "list"), shown.getvalue()
     # Only one entry is damaged. All others can still be used, and nothing says that all is well.
@@ -950,7 +952,9 @@ def connection():
             w.stops("start", "Something in the online backup is damaged", mac=other)
             w.online.rows.update(kept)
             # Whatever else can't be read concerns all of them.
-            with patch.object(w, "restic", lambda *args: (1, b"", b"ERROR : index/ab: failed to authenticate decrypted block\n" * 3)):
+            real = w.restic
+            with patch.object(w, "restic", lambda command, *args: real(command, *args) if command == "cat" else
+                              (1, b"", b"ERROR : index/ab: failed to authenticate decrypted block\n" * 3)):
                 assert "an entry about" not in w.stops("list", "Data in the online backup is damaged")
             w.online.rows.clear()
             w.stops("list", "no backups of a drive here yet", "can't be read")

@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import traceback
 import unicodedata
 from unittest.mock import patch
 
@@ -69,7 +70,7 @@ def own_programs():
             used |= {word for word in re.findall(r"[a-z][a-z0-9_-]+", re.sub(r"'[^']*'", "", body))
                      if any((Path(folder) / word).is_file() for folder in ("/bin", "/usr/bin", "/sbin", "/usr/sbin"))}
     assert {"diff", "shasum", "jq", "plutil", "diskutil", "ssh-keyscan", "ssh-keygen", "fdesetup", "mktemp"} <= used, used
-    for name in sorted(used):
+    for name in sorted(used - {"xcode-select"}):  # This one is there to install the others.
         path = next(Path(folder) / name for folder in ("/bin", "/usr/bin", "/sbin", "/usr/sbin") if (Path(folder) / name).is_file())
         opened = subprocess.run(["otool", "-L", str(path)], capture_output=True, text=True).stdout
         assert "xcselect" not in opened, f"{path} works only with Apple's command line tools"
@@ -318,5 +319,11 @@ def install_again():
     print("PASS installing again")
 
 
+failed = []
 for test in (installed, own_programs, tags, ordinary_use, drives, foreign_drive, offline_copy, updates, install_again):
-    test()
+    try:
+        test()
+    except Exception:
+        failed.append(test.__name__)
+        print(f"FAIL {test.__name__}\n{traceback.format_exc()}", flush=True)
+sys.exit(f"Failed: {', '.join(failed)}" if failed else 0)
