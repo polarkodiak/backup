@@ -303,7 +303,13 @@ def inventory_recovery(c):
     c.run("records", ("just saved: ", "0" * 64), status=1, has="not the SHA-256")
     right = ("just saved: ", c.saved[c.home])
     c.run("records", right, ("such as Records: ", c.source.name), status=1, has="Choose a different one")
+    # On a Mac, both are on one disk image. On Linux, the test puts both on one device.
+    c.extra = dict(together=True)
+    c.run("records", right, ("such as Records: ", c.spare.name), status=1, has="Not an offline copy", lacks="SAVED")
+    assert not list(c.spare.glob("Inventory-*"))
+    c.extra = dict(separate=True)
     c.run("records", right, ("such as Records: ", c.spare.name), has="INVENTORY SAVED")
+    c.extra = {}
     archive, = c.spare.glob("Inventory-*.json")
     kept, value = archive.read_bytes(), c.saved[c.home]
     assert kept == c.records.read_bytes()

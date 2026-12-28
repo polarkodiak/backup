@@ -33,8 +33,12 @@ class Steps:
         """said gets every answer of macOS, restic and rclone, and may change it. unsaid.py does that."""
         self.at, self.act, self.said, self.count, self.lines, self.events = at, act, said, 0, [], []
 
-    def note(self, what):
-        self.events.append((self.count, what))
+    def note(self, what, already=0):
+        self.events.append((self.count - already, what))
+
+    def told(self, what):
+        """Another program answers at once. So the answer belongs to the line that asked. Before the next one it is there already."""
+        self.note(what, 1)
 
     def between(self, first, last):
         """Whether the change came after the program had started to look at what it concerns, and before it had finished.
@@ -64,16 +68,16 @@ class Steps:
             words = [Path(command[0]).name, *map(str, command[1:])]
             while words[0] == "restic" and words[1].startswith("-"):
                 del words[1:3]
-            self.note(" ".join(words))
+            self.told(" ".join(words))
             result = real(command, env)
-            self.note("end of " + " ".join(words))
+            self.told("end of " + " ".join(words))
             return result[0], self.said(" ".join(words[:2]), result[1]), result[2]
         OPENED.append(self.note)
         sys.settrace(self.trace)
         try:
             with patch.object(world, "program", program), \
-                 patch.object(world.drives, "info", lambda path: [self.note(f"info {Path(path).name}"), self.said("info", info(path))][1]), \
-                 patch.object(world.drives, "containers", lambda: [self.note("containers"), self.said("containers", containers())][1]):
+                 patch.object(world.drives, "info", lambda path: [self.told(f"info {Path(path).name}"), self.said("info", info(path))][1]), \
+                 patch.object(world.drives, "containers", lambda: [self.told("containers"), self.said("containers", containers())][1]):
                 yield
         finally:
             sys.settrace(None)
