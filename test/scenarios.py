@@ -772,7 +772,7 @@ def comparing(c):
 
     def result(**expected):
         return c.run("compare", ("the originals: ", c.source.name), ("the copy: ", target), **expected)
-    result(has=("SAME. All 7 files", "Nothing in either place changed while they were compared", "Permissions, creation dates, hard links"), lacks="DIFFERENT")
+    result(has=("SAME. All 7 files", "when rrbackup began its last look at both", "Permissions, creation dates, hard links"), lacks="DIFFERENT")
     # The same folders can be given as full paths.
     c.run("compare", ("the originals: ", str(c.source) + "/"), ("the copy: ", str(copy)), has="SAME. ")
     first = copy / "Trips/Day One.txt"
@@ -1222,7 +1222,7 @@ def stored_files(c):
     # Everything is back. Then all of it is complete again.
     assert "FULL CHECK COMPLETE" in attempt("check", *c.secrets())[0]
     seen, folder = attempt("restore", *c.secrets(), NEWEST, ALL, ("own disk: ", c.spare.name))
-    assert "RESTORE COMPLETE. Every restored file came from the online backup" in seen, seen[-2000:]
+    assert "RESTORE COMPLETE. Everything that this backup holds was restored" in seen, seen[-2000:]
     same(c.source, folder)
 
 
