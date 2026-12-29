@@ -237,7 +237,7 @@ def passwords():
 
 def companion(*parts, magic=0x00051607, version=0x00020000, count=None, shift=0, more=b""):
     """A file in which macOS keeps tags on a drive that can't store them. Each part has a number and its contents."""
-    parts = parts or ((9, b"tags" * 9), (2, b"fork"))
+    parts = parts or ((9, b"tags" * 9), (2, b""))
     place = 26 + 12 * len(parts)
     head = struct.pack(">II16xH", magic, version, len(parts) if count is None else count)
     for kind, body in parts:

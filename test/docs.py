@@ -40,6 +40,8 @@ def own_files():
 def check_sums():
     """install.sh holds the SHA-256 of every other file, so that checking it checks them all."""
     path, files = ROOT / "install.sh", own_files()
+    for name, value in b.TOOL_HASHES.items():
+        assert f"SUM_{name.upper()}={value}\n" in path.read_text()
     if (ROOT / ".git").exists():
         known = subprocess.run(["git", "-C", str(ROOT), "ls-files", "-z", "--cached", "--others", "--exclude-standard"], check=True,
                                capture_output=True, text=True).stdout.split("\0")
@@ -82,6 +84,14 @@ def check_folder(pages):
         def check(*options, folder=kit):
             return subprocess.run(["sh", str(folder / "install.sh"), *options], capture_output=True, text=True)
         assert check("--check").stdout.startswith("FOLDER COMPLETE. ") and not check("--check").returncode, check("--check")
+        if os.getuid():
+            folder = kit / "test"
+            folder.chmod(0o100)
+            try:
+                result = check("--check")
+                assert result.returncode and "FOLDER COMPLETE" not in result.stdout
+            finally:
+                folder.chmod(0o700)
         for wrong in (("--chek",), ("--check", "x"), ("",)):
             assert "Unknown option" in check(*wrong).stderr and check(*wrong).returncode == 1, wrong
         def try_file(name):
@@ -210,6 +220,8 @@ def check_provider(folder, provider, pages):
         # Only the link to the other guide may name the other provider.
         assert other is provider or other.name not in recovery + re.sub(r"For \w+, use \[the other guide.*", "", guide)
     manual, = [body for _, body in blocks(recovery) if "ssh-keyscan" in body]
+    for name, value in b.TOOL_HASHES.items():
+        assert f"reviewed {name} {value}" in manual
     assert re.search(rf"PORT={provider.port} PLACE={provider.folder}backup$", manual, re.M), "Wrong port or place"
     assert f'SERVER="{provider.host("$LOGIN")}"' in manual.replace("SERVER=ftp", 'SERVER="ftp').replace(".com PORT", '.com" PORT')
     code = (ROOT / "backup.py").read_text()

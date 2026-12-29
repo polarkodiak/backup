@@ -4,6 +4,8 @@ on:
     branches: [main, "claude/**"]
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: "23 8 * * 1"
 permissions:
   contents: read
 concurrency:
@@ -49,7 +51,6 @@ jobs:
         working-directory: ${{ runner.temp }}/copy
         env:
           RRBACKUP: /Library/RRBackup/rrbackup
-          GITHUB_ACCESS_TOKEN: ${{ github.token }}
         run: /usr/bin/python3 test/mac.py
       - name: Play random stories, with changes at every moment and wrong answers
         if: ${{ !cancelled() }}

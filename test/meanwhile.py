@@ -291,13 +291,13 @@ def restores(w):
 # noticed. Before the first look a change is harmless, and after the last one it happens after the command.
 DATA = ("Volumes/Photos", "Volumes/Spare")
 COMMANDS = {
-    "backup": (ready, dict(replaced=""), "BACKUP COMPLETE", backed_up, (
+    "backup": (ready, dict(replaced=""), "BACKUP SCANNED", backed_up, (
         # What changes on the drive after restic has listed what it stored is newer than the backup.
         (only("source", FILES), (), ("restic ls",)), (only("Photos", DRIVES), (), ("end of restic backup --json --host rrbackup --one-file-system --tag drive",)),
         (ONLINE, (), ("end of restic check",)), (dict(older_records=older_records), (), ("end of restic check",)))),
     "check": (lambda w: None, {}, "FULL CHECK COMPLETE", checked, ((ONLINE, (), ("end of restic check",)), (dict(add_pack=add_pack), ("restic list packs",), ("end of restic check",)))),
     "compare": (ready_to_compare, dict(one="Photos", two=copy), "SAME. ", the_same, ((FILES, (".txt",), DATA),)),
-    "compare --offline": (ready_to_compare, dict(one="Photos", two=copy), "OFFLINE COPY VERIFIED", verified, (
+    "compare --offline": (ready_to_compare, dict(one="Photos", two=copy), "OFFLINE COPY COMPARED", verified, (
         (FILES, (".txt",), DATA), (dict(same_device=same_device, **only(("Photos", "Spare"), DRIVES)), ("info",), DATA))),
     "records": (lambda w: None, dict(just_saved=None), "INVENTORY SAVED", saved, (
         (dict(only("Records", DRIVES), same_device=same_device), ("info",), ("Volumes/Records/Inventory",)),

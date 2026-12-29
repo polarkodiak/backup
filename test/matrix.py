@@ -27,7 +27,7 @@ TREE = ast.parse(SOURCE)
 
 # Records ----------------------------------------------------------------------------
 
-DONE = re.compile("BACKUP COMPLETE|FULL CHECK COMPLETE|RESTORE COMPLETE|SETUP COMPLETE|FINISHED IN SEVERAL RUNS")
+DONE = re.compile("BACKUP SCANNED|FULL CHECK COMPLETE|RESTORE COMPLETE|SETUP COMPLETE|FINISHED IN SEVERAL RUNS")
 
 
 def gone(w, *which):
@@ -128,7 +128,7 @@ def every_record():
                                                       number="1", mine="MINE", anyway="" if stopping else "ANYWAY", **file if text == "recover" else {})
                         where = f"{text}: {tampering} missing, known from {place}, records {current}, value of {'everything' if value == full else 'what is online'}\n{output}"
                         count += 1
-                        finished |= set(re.findall("BACKED UP, BUT|DATA CHECKED, BUT|RESTORED, BUT|DATA CHECKED\\.|BACKUP COMPLETE|FULL CHECK COMPLETE|RESTORE COMPLETE|"
+                        finished |= set(re.findall("BACKED UP, BUT|DATA CHECKED, BUT|RESTORED, BUT|DATA CHECKED\\.|BACKUP SCANNED|FULL CHECK COMPLETE|RESTORE COMPLETE|"
                                                    "RECONNECTED|continues the backup", output))
                         known = w.mac.facts(state["repository"])
                         forgotten = {fact for fact in facts if fact not in known and not (text == "recover" and "continues the" not in output)}
@@ -142,7 +142,7 @@ def every_record():
                             assert status and "STOP" in output and not DONE.search(output) and not w.offered, where
                             assert command == "recover" or "has no backup set up" in output or "already has a backup" in output or "not the SHA-256" in output, where
                         elif tampering == "nothing":
-                            assert not status and "WARNING" not in output and ("COMPLETE" in output or command not in ("restore", "backup", "check")), where
+                            assert not status and "WARNING" not in output and (DONE.search(output) or command not in ("restore", "backup", "check")), where
                             assert w.offered == (bool(own) and command in ("restore", "restore --salvage", "rescue") or command == "recover"), where
                         elif place != "another inventory" or text == "recover":  # Otherwise nothing on this Mac knows it. SECURITY.md says so.
                             assert "WARNING" in output or "STOP" in output, where
@@ -301,10 +301,10 @@ def every_password():
 
 # Words that calm someone. A sentence with one of these must be listed below, together with the test that would fail if the
 # sentence weren't true. So nobody can add such a sentence, or change one, without thinking about how it is tested.
-CALMING = re.compile(r"\b(COMPLETE|COMPLETE\.|VERIFIED|CHECKED|FINISHED|SAME|SAVED|RESTORED|RECONNECTED|NO SSH KEYS|verified|[Cc]onfirmed|untouched|"
+CALMING = re.compile(r"\b(SCANNED|COMPARED|COMPLETE|COMPLETE\.|VERIFIED|CHECKED|FINISHED|SAME|SAVED|RESTORED|RECONNECTED|NO SSH KEYS|verified|[Cc]onfirmed|untouched|"
                      r"not affected|Nothing (?:was (?!restored)|already)|No password was|is empty|erased from|came from|intact|is there|(?:was|were) compared|"
                      r"changes no|always|can't open|only from|now continues|is recorded|no backup in|changed none|changes none|on a different|matched|is set up|"
-                     r"were renamed|passwords are enough|You can still|have the same|and no others|proves)\b")
+                     r"were renamed|passwords are enough|You can still|have the same|had matching|No change was detected|and no others|proves)\b")
 ASSURANCES = {
     "Nothing was changed": "model.Story.act",
     "Nothing already stored was lost": "model.Story.act",
@@ -322,7 +322,7 @@ ASSURANCES = {
     "It is recorded now": "refusals.words",
     "This backup changed none of your older ones": "model.judge",
     "A new backup changes none of the older ones": "model.judge",
-    "BACKUP COMPLETE": "model.judge",
+    "BACKUP SCANNED": "model.judge",
     "NOT CONFIRMED": "refusals.words",
     "You can still restore from the others": "matrix.every_record",
     "the passwords are enough": "matrix.every_record",
@@ -352,11 +352,11 @@ ASSURANCES = {
     "were compared": "refusals.comparing",
     "were not compared": "refusals.comparing",
     "SAME.": "refusals.comparing",
-    "have the same names": "refusals.comparing",
-    "Nothing in either place changed while": "meanwhile.the_same",
+    "had matching names": "refusals.comparing",
+    "No change was detected during the live scans": "meanwhile.the_same",
     "CHANGED DURING THE COMPARISON, so it proves nothing": "refusals.comparing",
     "on a different physical drive": "refusals.comparing",
-    "OFFLINE COPY VERIFIED": "model.judge",
+    "OFFLINE COPY COMPARED": "model.judge",
     "changes nothing at Hetzner": "scenarios.attacked",
     "a saved inventory that proves nothing is missing": "matrix.every_record",
 }
@@ -430,30 +430,30 @@ CLAIMS = {
     "`rrbackup compare --offline` compares every file": "model.judge",
     "is the only copy that someone with your storage password can't delete": OUTSIDE + "the drive is unplugged",
     "`sh install.sh --check` proves that a stored copy is complete and unchanged": "docs.check_folder",
-    "`sh install.sh --replace` always goes back": "mac.updates",
+    "Each installation replaces both tools": "mac.updates",
     "It proves that no backup was removed or added since you saved it": "scenarios.changed_inventory",
     "It also fails if the program gives an assurance": "matrix.every_assurance",
     "it checks that nothing was changed": "refusals.case",
-    "After each backup, rrbackup looks at the whole drive again": "meanwhile.backed_up", "or if anything changed meanwhile, it says so": "scenarios.changing",
+    "The backup and comparison both read live files": "meanwhile.backed_up", "If rrbackup detects a problem it reports": "scenarios.changing",
     "Typing from paper proves that your handwriting works": "matrix.every_password",
     "proves later that nobody changed the list": "scenarios.changed_inventory",
     "A saved copy proves that no backup is missing": "scenarios.inventory_recovery",
     "This proves that you saved it correctly": "scenarios.inventory_recovery",
     "It proves that no backup is missing": "matrix.every_record",
     "Hetzner never deletes manual snapshots by itself": OUTSIDE + "Hetzner's documentation says so",
-    "The comparison proves that the copy matches your drive": "model.judge",
+    "The comparison checks the files as read": "model.judge",
     "the first time is enough": "guide.stories",
     "A restore always goes into a new folder": "model.act",
     "Nothing was changed": "refusals.case",
-    "It means that every file was the same as on your drive when they were compared": "meanwhile.verified",
-    "It means that the new drive had everything that was in this folder": "meanwhile.the_same",
-    "everything was stored as it was on the drive at the end of the backup": "meanwhile.backed_up",
+    "It means that the files matched when read": "meanwhile.verified",
+    "It means that the compared items matched when read": "meanwhile.the_same",
+    "no read error or missing item was detected": "meanwhile.backed_up",
     "For a file it compares name, kind, size and both dates": "refusals.backing_up",
     "means that something was written, added, moved or deleted": "meanwhile.the_same",
     "nobody can read them without Sheet 1": OUTSIDE + "the passwords of the backup are only there",
     "It shows whether you could start again from nothing": OUTSIDE + "a person tries it",
     "It never changes existing files or the backup": "model.act",
-    "`SAME` shows that nothing was forgotten": "model.judge",
+    "`SAME` reports no differences detected": "model.judge",
     "Without a network, nobody can go on controlling this Mac": OUTSIDE + "the Mac has no network",
     "which proves that nobody changed it": "scenarios.changed_inventory",
     "but a saved inventory also proves that no backup is missing": "scenarios.inventory_recovery",

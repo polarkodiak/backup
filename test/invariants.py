@@ -37,6 +37,70 @@ def quiet():
     return contextlib.redirect_stdout(io.StringIO())
 
 
+class LiveScans(unittest.TestCase):
+    def test_changed_parent_while_reading_child(self):
+        from meanwhile import case, ready_to_compare, copy as restored
+        for destination in (False, True):
+            with self.subTest(destination=destination), case(backups=2) as world:
+                ready_to_compare(world)
+                folder = restored(world)
+                target = folder if destination else world.source
+                picture, listing = b.picture, os.listdir
+                changed = []
+
+                def modify(path):
+                    names = listing(path)
+                    if path == target / "Trips" and not changed:
+                        changed.append(path)
+                        if destination:
+                            (target / "two.txt").write_text("different contents")
+                        else:
+                            (target / "late.txt").write_text("new")
+                    return names
+
+                def scan(path, top, since=None, before=None):
+                    with patch.object(os, "listdir", modify if since is not None else listing):
+                        return picture(path, top, since, before)
+
+                with patch.object(b, "picture", scan):
+                    output, status, _ = world.command(world.mac, "compare --offline", one="Photos", two=str(folder))
+                self.assertTrue(changed and status and folder.exists(), output)
+                self.assertIn("CHANGED DURING THE COMPARISON", output)
+                self.assertNotIn("OFFLINE COPY COMPARED", output)
+
+    def test_late_addition(self):
+        from refusals import case
+        with case() as world:
+            scan, listing = b.Box.not_stored, os.listdir
+            late = world.source / "later.txt"
+
+            def modify(path):
+                names = listing(path)
+                if path == world.source and not late.exists():
+                    late.write_text("added after enumeration")
+                return names
+
+            def rescan(*args):
+                with patch.object(os, "listdir", modify):
+                    return scan(*args)
+
+            with patch.object(b.Box, "not_stored", rescan):
+                output, status, _ = world.command(world.mac, "backup", value=world.mac.values[-1])
+            self.assertEqual(status, 3, output)
+            self.assertIn("INCOMPLETE", output)
+            self.assertNotIn("BACKUP SCANNED", output)
+            self.assertTrue(world.online.note(world.online.ever[-1])[1])
+
+    def test_failed_reader(self):
+        # Put a deadline on the child so even a regression cannot hang the suite.
+        box = b.Box(b.PROVIDERS["hostbrr"], dict(PATH="/usr/bin:/bin"), "test")
+        for count in (1, 100000):
+            script = f"import signal,sys; signal.alarm(5); sys.stdin.read(); print('output line\\n' * {count})"
+            with patch.object(box, "command", return_value=[sys.executable, "-c", script]):
+                with self.assertRaisesRegex(OSError, "reader failed"):
+                    box.watched(["test"], lambda text: None, take=Mock(side_effect=OSError("reader failed")))
+
+
 class Backup(unittest.TestCase):
     def attempt(self, listings, new=B, count=1, checked=0, lost=(), changed=()):
         """Run a backup against made-up answers. Returns what it printed, recorded and confirmed."""
@@ -59,7 +123,7 @@ class Backup(unittest.TestCase):
                 stopped = False
             except b.Stop:
                 stopped = True
-        self.assertEqual(stopped, "BACKUP COMPLETE" not in output.getvalue())
+        self.assertEqual(stopped, "BACKUP SCANNED" not in output.getvalue())
         if changed and box.confirm.called:
             box.confirm.assert_called_once_with(new["id"], len(changed))
         return stopped, [x["id"] for x in state["snapshots"]], box.confirm.called
@@ -206,9 +270,15 @@ class Comparison(unittest.TestCase):
             self.assertEqual(missing(), (set(), 1))
             self.assertEqual(missing(top=False), ({".Trashes"}, 1))
             self.assertEqual(missing(foreign=False), ({"._text"}, 0))
-            for fine in (companion((9, b"tags")), companion((2, b"")), companion((2, b"fork"), (9, b"tags"))):
+            for fine in (companion((9, b"tags")), companion((2, b""))):
                 (one / "._text").write_bytes(fine)
                 self.assertEqual(missing(), (set(), 1), fine)
+            (one / "._text").write_bytes(companion((2, b"fork"), (9, b"tags")))
+            self.assertEqual(missing(), ({"._text"}, 0))
+            with patch.object(b, "attributes", return_value={"com.apple.ResourceFork": b"fork"}):
+                self.assertEqual(missing(), (set(), 1))
+            with patch.object(b, "attributes", return_value={"com.apple.ResourceFork": b"else"}):
+                self.assertEqual(missing(), ({"._text"}, 0))
             # Whatever isn't exactly such a file could be a person's own, or hold something else as well.
             good = companion()
             for own in (b"", b"my own notes", b"\0\5\x16\7", b"\0\5\x16\7 tags", good + b"x", good[:-1], good[:26], good[:30], companion(magic=0x00051600),
@@ -368,7 +438,7 @@ class Connection(unittest.TestCase):
                               (b"-rwxr-xr-x+ 1 root  wheel  1 Jan  1 10:00 /Library/x\n 0: group:everyone deny delete\n", True),
                               (b"-rwxr-xr-x+ 1 root  wheel  1 Jan  1 10:00 /Library/x\n 0: user:x allow write\n", False)):
             with patch.object(b.Path, "lstat", return_value=info), patch.object(b.os.path, "lexists", return_value=True), \
-                 patch.object(b.Path, "is_symlink", return_value=False), patch.object(b.subprocess, "check_output", return_value=listing):
+                 patch.object(b.Path, "is_symlink", return_value=False), patch.object(b.subprocess, "check_output", return_value=listing), patch.object(b, "check_builds"):
                 if fine:
                     b.check_tools()
                 else:

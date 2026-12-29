@@ -141,7 +141,7 @@ def written(name, body):
 
 
 def new_password(name):
-    """Random characters, then two that depend on them and catch all but 1 in 1024 typing mistakes."""
+    """Random characters, then two that depend on them and give a random independent check value a 1 in 1024 chance of matching."""
     body = "".join(secrets.choice(ALPHABET) for _ in range(RANDOM))
     return written(name, body + check_characters(name, body))
 
@@ -510,6 +510,21 @@ def clear_clipboard():
 
 # The connection -------------------------------------------------------------
 
+TOOL_HASHES = {
+    "restic": "9263cc41641f056b32a09ac133974bed8359d3310d2f42f9e9e46b19760d80bf",
+    "rclone": "51a57a38e5f45fab1ab3e0b90f97674b3d66180719bc89018ace9b99d78761f5",
+}
+
+
+def check_builds():
+    for name, expected in TOOL_HASHES.items():
+        result = hashlib.sha256()
+        with (TOOLS / name).open("rb") as stream:
+            for block in iter(lambda: stream.read(1024 * 1024), b""):
+                result.update(block)
+        require(result.hexdigest() == expected, f"{name} is not the reviewed build. Check the installer digest and run install.sh again.")
+
+
 def check_tools():
     """Only an administrator may be able to change the programs that see the passwords."""
     places = (Path(__file__).resolve(), TOOLS.parent, TOOLS, TOOLS / "restic", TOOLS / "rclone")
@@ -521,6 +536,7 @@ def check_tools():
     listing = subprocess.check_output(["/bin/ls", "-lde", *map(str, places)]).decode(errors="replace")
     require(not re.search(r"^\s*\d+: .* allow ", listing, re.M),
             f"An access control list on {TOOLS.parent} is unprotected. See 'Remove rrbackup from a Mac' in RECOVERY.md.")
+    check_builds()
 
 
 def base_environment(cache=None):
@@ -672,7 +688,21 @@ class Box:
         process = subprocess.Popen(self.command(*args), env=self.env, stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE if take else None, stderr=subprocess.PIPE)
         failures = {}
-        reader = threading.Thread(target=lambda: [take(line) for line in process.stdout] if take else None)
+        reader_errors = []
+
+        def read_output():
+            if take is None:
+                return
+            try:
+                with process.stdout:
+                    for line in process.stdout:
+                        take(line)
+            except BaseException as error:
+                # Never leave a writer blocked on a full pipe or accept a partial report.
+                reader_errors.append(error)
+                process.kill()
+
+        reader = threading.Thread(target=read_output)
         reader.start()
         try:
             process.stdin.write(self.password)
@@ -694,11 +724,16 @@ class Box:
                 elif not (failures and text.startswith("Load(")):
                     say(text)
             status = process.wait()
-        except KeyboardInterrupt:
+        except BaseException:
+            process.kill()
             process.wait()
             raise
         finally:
             reader.join()
+            process.stdin.close()
+            process.stderr.close()
+        if reader_errors:
+            raise reader_errors[0]
         if failures and stop_if_damaged:
             raise Damaged(next(iter(failures)))
         return status
@@ -843,7 +878,16 @@ class Box:
                 except (ValueError, KeyError, TypeError):
                     notes.append(text)
 
-        reader = threading.Thread(target=read_errors)
+        reader_errors = []
+
+        def monitor():
+            try:
+                read_errors()
+            except BaseException as error:
+                reader_errors.append(error)
+                process.kill()
+
+        reader = threading.Thread(target=monitor)
         reader.start()
         try:
             process.stdin.write(self.password)
@@ -855,12 +899,17 @@ class Box:
                 elif item.get("message_type") == "summary":
                     summary = item
             status = process.wait()
-        except KeyboardInterrupt:
+        except BaseException:
+            process.kill()
             process.wait()
             raise
         finally:
             reader.join()
-            print("\r\033[K", end="", flush=True)
+            process.stdin.close()
+            process.stderr.close()
+        if reader_errors:
+            raise reader_errors[0]
+        print("\r\033[K", end="", flush=True)
         if status not in (0, 3) or not summary or not summary.get("snapshot_id"):
             raise Stop("The backup did not finish. Nothing already stored was lost.\n"
                        "Fix the cause, then run the same command again. It continues where it stopped.\n"
@@ -875,7 +924,7 @@ class Box:
         root, stored, strange = row["paths"][0], set(), []
 
         def take(line):
-            """An exception here would leave restic waiting forever."""
+            """Collect malformed entries so none can be silently skipped."""
             try:
                 item = json.loads(line)
                 if item.get("struct_type", item.get("message_type")) == "node" and item["path"].startswith(root + "/"):
@@ -885,10 +934,12 @@ class Box:
         self.restic("ls", "--json", "--no-lock", row["id"], take=take)
         require(not strange, "Could not compare the new backup with the drive. Run backup again.")
         found, waiting, skipped, device = {}, [source], left_out(source), source.stat().st_dev
+        enumerated = {}
         while waiting:
             folder = waiting.pop()
             try:
                 names = sorted(os.listdir(folder))
+                enumerated[folder] = listing_digest(names)
             except OSError as error:
                 found[str(folder)] = f"can't be read now ({error.strerror})"
                 continue
@@ -913,6 +964,13 @@ class Box:
                     found[str(path)] = "changed while the backup ran"
                 if kind == "dir":
                     waiting.append(path)
+        # Revisit parents last. Live directories can still change after our last read.
+        for folder in reversed(enumerated):
+            try:
+                if listing_digest(sorted(os.listdir(folder))) != enumerated[folder]:
+                    found[str(folder)] = "directory changed during the rescan"
+            except OSError as error:
+                found[str(folder)] = f"can't be read now ({error.strerror})"
         return found
 
     def located(self, row, typed):
@@ -1307,9 +1365,10 @@ def backup():
     if unread:
         raise Stop(f"INCOMPLETE. {record(number, new)} was saved, but not with everything as it is on the drive now.\n"
                    f"The {len(unread):,} item(s) are listed above. See 'Files could not be read' in RECOVERY.md." + older, 3)
+    print("Live scan only. Files can change after reading. If anything was writing, quit it and back up again.")
     if doubtful:
         raise Stop(f"BACKED UP, BUT OLDER BACKUPS ARE MISSING OR CHANGED. Write this line in your record:\n  {record(number, new)}{older}", 3)
-    print(f"\nBACKUP COMPLETE. Write this line in your record:\n  {record(number, new)}")
+    print(f"\nBACKUP SCANNED. Write this line in your record:\n  {record(number, new)}")
 
 
 def later_date(before):
@@ -1734,15 +1793,22 @@ def save_records():
     require(uuid != state["uuid"], "That is the drive you back up. Choose a different one.")
 
     def separate():
-        """The drive that is backed up doesn't have to be connected now. If it isn't, it can't be the same device."""
-        require(not physical_drives(parent) & devices(apfs_volumes("APFSVolumeUUID", state["uuid"])),
+        """An incomplete APFS list cannot prove that a mounted source is separate."""
+        source = Path(state["source"])
+        listed = apfs_volumes("APFSVolumeUUID", state["uuid"])
+        require(not physical_drives(parent) & devices(listed),
                 "Both are on the same physical drive, so they can break or get lost together. " + NOT_OFFLINE)
-    separate()
+        if os.path.ismount(source):
+            require(inspect_volume(source) == state["uuid"] and len(listed) == 1 and
+                    listed[0][0].get("DeviceIdentifier") == describe_volume(source).get("DeviceIdentifier"), NO_DEVICE)
+        return bool(listed)
+    known = separate()
     path = parent / f"Inventory-{datetime.datetime.now():%Y-%m-%d-%H%M}-{value[:8]}.json"
     if not os.path.lexists(path):
         write_private(path, raw)
     require(stored_text(path) == raw and inspect_volume(parent) == uuid, "The copy is not right. Use another drive.")
-    separate()
+    if not separate() or not known:
+        print("Source absent from the disk list. Physical separation is unconfirmed. Use a dedicated Records stick.")
     print(f"\nINVENTORY SAVED as {path.name} on {shown(parent.name)}. Keep the older ones too.")
 
 
@@ -1852,7 +1918,11 @@ def mac_only(path, top):
     return top and path.name in SKIPPED and stat.S_ISDIR(path.lstat().st_mode)
 
 
-def companion(path):
+def listing_digest(names):
+    return digest(json.dumps([name for name in names if name != ".DS_Store"]).encode())
+
+
+def companion(path, original, copied):
     """Whether macOS keeps the tags of another file in this one, and nothing else is in it.
 
     Such a file (AppleDouble, version 2) starts with a list of its parts. Each has a number, a place and a length. 9 are the
@@ -1869,6 +1939,16 @@ def companion(path):
     for kind, start, size_of_part in sorted(parts, key=lambda part: part[1]):
         if kind not in (2, 9) or start != end:
             return False
+        if kind == 2 and size_of_part:
+            # Never drop the only copy of a resource fork. Check both base files
+            # against the actual sidecar payload, even if both lack the attribute.
+            fork = attributes(original).get("com.apple.ResourceFork")
+            if not fork or len(fork) != size_of_part or attributes(copied).get("com.apple.ResourceFork") != fork:
+                return False
+            with opened(path) as handle:
+                handle.seek(start)
+                if handle.read(size_of_part) != fork:
+                    return False
         end += size_of_part
     return end == length and len({kind for kind, _, _ in parts}) == count
 
@@ -1929,7 +2009,8 @@ def differences(one, two, done, top=True, inside=""):
         try:
             if nfc(name) in twins:
                 pairs.append((name, twins.pop(nfc(name))))
-            elif done["foreign"] and name.startswith("._") and name[2:] in left and companion(one / name):
+            elif done["foreign"] and name.startswith("._") and name[2:] in left and companion(
+                    one / name, one / name[2:], two / nfc(name[2:]) if name[2:] not in right else two / name[2:]):
                 done["companions"].append(one / name)
             else:
                 yield "missing in the copy", one / name
@@ -2026,7 +2107,7 @@ def offline_copy(one, two):
 
 def compare_folders(offline=False):
     print("This compares two drives or folders and changes no file."
-          + " If both are the same, the folder with the copy\ngets a name that says so." * offline)
+          + " If no differences are found, the folder with the copy\ngets a name that says so." * offline)
     state = needed_state()[0] if offline else None
     one = ask_folder("Drive or folder with the originals: ").resolve()
     two = ask_folder("Drive or folder with the copy: ").resolve()
@@ -2056,7 +2137,7 @@ def compare_open(one, two, handles, volumes, made):
     # Some formats store dates only to two seconds. After this pause, every later change gets a later date.
     began = time.time()
     time.sleep(2)
-    print("Looking at both, to notice any change until the end.", flush=True)
+    print("Checking both live folders for changes. Keep them idle.", flush=True)
     # Either side can be a whole drive, for example when files were copied back from an offline copy to a new drive.
     top = one == drive or two == volume_of(two)
     before = [picture(path, top) for path in (one, two)]
@@ -2078,6 +2159,12 @@ def compare_open(one, two, handles, volumes, made):
     after = [picture(path, top, began, old) for path, old in zip((one, two), before)]
     changed = sorted({path for old, new in zip(before, after) for path in {**old.folders, **new.folders}
                       if old.folders.get(path) != new.folders.get(path)} | {path for new in after for path in new.recent})
+    # Re-read metadata in reverse drive order to catch writes during the
+    # preceding walk. No number of passes freezes a writable filesystem.
+    for path, previous in ((two, after[1]), (one, after[0])):
+        last = picture(path, top)
+        if last.folders != previous.folders:
+            changed.append(str(path))
     for path, handle in zip((one, two), handles):
         if not os.path.lexists(path) or not os.path.samestat(os.stat(path), os.fstat(handle)):
             changed.append(str(path))
@@ -2095,18 +2182,18 @@ def compare_open(one, two, handles, volumes, made):
         require(offline_copy(one, two) == volumes, "One of the drives changed. Start the comparison again.")
         print("The copy is on a different physical drive, and both drives are encrypted.")
     report_left_out([path for new in after for path in new.left_out], done)
-    print(f"SAME. All {done['files']:,} files ({size(done['bytes'])}) have the same names, contents and tags, and the same modification\n"
-          "dates to within two seconds. Nothing in either place changed while they were compared.\n"
+    print(f"SAME. All {done['files']:,} files ({size(done['bytes'])}) had matching names, contents and tags when read, and modification\n"
+          "dates to within two seconds. No change was detected during the live scans. A write during a scan can be missed.\n"
           "Permissions, creation dates, hard links and the dates of folders and links were not compared.")
     if made:
-        # From now on its name says that this folder was once the same as the whole drive.
-        if not two.name.startswith("Verified-"):
-            place = free_name(two.parent, "Verified" + made[made.index("-"):])
+        # Label the live comparison without claiming an immutable view.
+        if not two.name.startswith(("Compared-", "Verified-")):
+            place = free_name(two.parent, "Compared" + made[made.index("-"):])
             os.rename(two, place)
             two = place
         require(os.path.samestat(os.stat(two), os.fstat(handles[1])), "The folder with the copy changed. Start the comparison again.")
         copy = volume_of(two)
-        print(f"\nOFFLINE COPY VERIFIED. Write this line in your record:\n  {shown(two.relative_to(copy))}  on {shown(copy.name)}"
+        print(f"\nOFFLINE COPY COMPARED. Write this line in your record:\n  {shown(two.relative_to(copy))}  on {shown(copy.name)}"
               f"  {done['files']:,} files  {size(done['bytes'])}\nand save the value below like that of your inventory.")
     print("Contents SHA-256: 2-" + done["value"].hexdigest())
     print("A value without 2- in front is from an earlier version of rrbackup. It has to be the same as the one above without\n"

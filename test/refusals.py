@@ -68,7 +68,7 @@ def case(provider=HETZNER, backups=1):
                 output, code, _ = w.command(mac, text, **dict(dict(value=(w.mac.values or [""])[-1]), **answers))
                 for word in words:
                     assert word in output, (text, word, output)
-                assert code == status and ("COMPLETE. " in output) == restored and "VERIFIED" not in output, (code, output)
+                assert code == status and ("COMPLETE. " in output) == restored and "SCANNED" not in output and "COMPARED" not in output, (code, output)
                 assert not unchanged or story.everything(mac) == before, (text, output)
                 return output
             w.stops = stops
@@ -209,6 +209,9 @@ def records():
         w.stops("records", "Both are on the same physical drive", just_saved=value)
         w.drives.known["Photos"].listed.clear()
         drive.device = device
+        real = b.apfs_volumes
+        with patch.object(b, "apfs_volumes", lambda key, val: [] if key == "APFSVolumeUUID" else real(key, val)):
+            w.stops("records", "which device holds", just_saved=value)
         w.drives.devices[device]["BusProtocol"] = "Disk Image"
         w.stops("records", "disk image", just_saved=value)
         w.drives.devices[device].clear()
@@ -279,7 +282,7 @@ def backing_up():
             with patch.object(w, "store", store):
                 output, code, _ = w.command(w.mac, "backup", value=w.mac.values[-1])
             assert code == (3 if count else 0) and (f"The {count:,} item" in output) == bool(count), output
-            assert ("BACKUP COMPLETE" in output) != bool(count) and w.online.note(w.online.ever[-1])[1] == count, output
+            assert ("BACKUP SCANNED" in output) != bool(count) and w.online.note(w.online.ever[-1])[1] == count, output
     # Whatever changed on the drive meanwhile makes a backup incomplete as well. Finder's own files and what was deleted don't.
     def another(w):
         (w.base / "Volumes/Inner").mkdir()
@@ -308,7 +311,7 @@ def backing_up():
             w.meanwhile["backup"] = lambda: change(w)
             output, code, _ = w.command(w.mac, "backup", value=w.mac.values[-1])
             w.patches.close()
-            assert (code, "BACKUP COMPLETE" in output, "INCOMPLETE. " in output) == ((3, False, True) if found else (0, True, False)), (found, output)
+            assert (code, "BACKUP SCANNED" in output, "INCOMPLETE. " in output) == ((3, False, True) if found else (0, True, False)), (found, output)
             assert w.online.note(w.online.ever[-1])[1] == (1 if found else 0) and (not found or found in (w.mac.root / "unread.txt").read_text()), output
     with case() as w:  # What restic couldn't read keeps restic's reason, although it isn't in the backup.
         w.unreadable = {"two.txt"}
@@ -388,9 +391,9 @@ def disputed():
             for other in (dict(state, repository="e" * 64), dict(state, snapshots=[]), dict(state, format=9), [], None, "x"):
                 (aside / "state.json").write_text(json.dumps(other))
                 output = w.command(w.mac, "backup", value=w.mac.values[-1])[0]
-                assert "BACKUP COMPLETE" in output and "WARNING" not in output, output
+                assert "BACKUP SCANNED" in output and "WARNING" not in output, output
             (aside / "state.json").write_text("{")
-            assert "BACKUP COMPLETE" in w.command(w.mac, "backup", value=w.mac.values[-1])[0]
+            assert "BACKUP SCANNED" in w.command(w.mac, "backup", value=w.mac.values[-1])[0]
             (aside / "state.json").unlink()
             (aside / "state.json").mkdir()
             assert "FULL CHECK COMPLETE" in w.command(w.mac, "check", value=w.mac.values[-1])[0]
@@ -605,7 +608,7 @@ def another_mac():
             assert not (new.root / "state.json").exists()
         output = w.command(new, "recover", adopt="ADOPT", **{key: file[key] for key in ("file", "with_it")})[0]
         assert "continues the backup" in output and (new.root / "state.json").read_bytes() == path.read_bytes(), output
-        assert "BACKUP COMPLETE" in w.command(new, "backup", value=value)[0]
+        assert "BACKUP SCANNED" in w.command(new, "backup", value=value)[0]
         for sid in w.online.notes(w.online.ever[-1]) + [w.online.ever[-1]]:
             del w.online.rows[sid]
         w.online.ever.pop()
@@ -691,7 +694,7 @@ def comparing():
             output, code, _ = w.command(w.mac, "compare" + " --offline" * offline, one=one, two=two)
             assert code == status and all(word in output for word in words), output
             assert ("SAME. " in output) == (not status) == ("Contents SHA-256: " in output), output
-            assert ("VERIFIED" in output) == (offline and not status), output
+            assert ("COMPARED" in output) == (offline and not status), output
             return output.partition("Contents SHA-256: ")[2].strip()
         def restored():
             output = w.command(w.mac, "restore", newest="")[0]
@@ -750,8 +753,8 @@ def comparing():
         rename = b.os.rename
         with patch.object(b.os, "rename", lambda one, two: (rename(one, two), shutil.copytree(two, w.spare / "z"), shutil.rmtree(two), rename(w.spare / "z", two))):
             seen = w.command(w.mac, "compare --offline", one="Photos", two="Spare/" + restored().name)[0]
-            assert "The folder with the copy changed" in seen and "VERIFIED" not in seen, seen
-        for folder in w.spare.glob("Verified-*"):
+            assert "The folder with the copy changed" in seen and "COMPARED" not in seen, seen
+        for folder in w.spare.glob("Compared-*"):
             shutil.rmtree(folder)
         # What isn't compared is named, with a list of everything. Nothing is said about nothing.
         for folder in (w.source, copy):
@@ -770,13 +773,13 @@ def comparing():
         compare("Photos", "Spare", "Give the whole drive", status=1)
         for number, name in enumerate(("mine", "Restored-y", "Part-y", "Unfinished-y", None), 1):
             folder = restored()  # Finder's name doesn't matter. What counts is that rrbackup finished this folder.
-            after = folder.name.replace("Restored", "Verified") + f"-{number}" * (number > 1)
+            after = folder.name.replace("Restored", "Compared") + f"-{number}" * (number > 1)
             folder = folder.rename(folder.with_name(name)) if name else folder
-            compare("Photos", "Spare/" + folder.name, "OFFLINE COPY VERIFIED", f"{after}  on Spare", "2 files")
+            compare("Photos", "Spare/" + folder.name, "OFFLINE COPY COMPARED", f"{after}  on Spare", "2 files")
             assert (w.spare / after).is_dir() and not folder.exists()
         # The same again, and then a folder that only looks like one that rrbackup made.
-        compare("Photos", "Spare/" + after, "OFFLINE COPY VERIFIED", f"{after}  on Spare")
-        for name in ("Restored-2026-12-25-1200-ab12cd34", "Verified-2026-12-25-1200-ab12cd34", "Part-z", "Unfinished-z", "z"):
+        compare("Photos", "Spare/" + after, "OFFLINE COPY COMPARED", f"{after}  on Spare")
+        for name in ("Restored-2026-12-25-1200-ab12cd34", "Compared-2026-12-25-1200-ab12cd34", "Part-z", "Unfinished-z", "z"):
             shutil.copytree(w.source, w.spare / name, symlinks=True)
             compare("Photos", "Spare/" + name, "no record that " + name + " is a finished restore", status=1)
             assert (w.spare / name).is_dir()
@@ -888,7 +891,7 @@ def words():
             w.clock += datetime.timedelta(hours=1)
             return w.command(w.mac, "backup", **dict(dict(value=w.mac.values[-1]), **answers))[0]
         says(w.command(w.mac, "start")[0], "This Mac is set up", w.mac.values[0])
-        says(backup(), "BACKUP COMPLETE", "a full check is due", lacks=("Newest backup so far", "WARNING", "not recorded that yet"))
+        says(backup(), "BACKUP SCANNED", "a full check is due", lacks=("Newest backup so far", "WARNING", "not recorded that yet"))
         assert known(w) == known(w, "shown.json") == known(w, "showing.json") and b.digest(known(w, "before.json")) == w.mac.values[0]
         # Cut off right before and right after the value appears: every value that is on paper by then is accepted.
         write, values = b.write_private, w.mac.values
@@ -926,7 +929,7 @@ def words():
             (w.mac.root / path).chmod(0o644)
             w.stops("backup", "unexpected ownership", value=value)
             (w.mac.root / path).chmod(0o600)
-        says(backup(mine="MINE"), "from before the last backup", "BACKUP COMPLETE")
+        says(backup(mine="MINE"), "from before the last backup", "BACKUP SCANNED")
         w.stops("backup", "not the SHA-256", value="0" * 64)
         says(w.command(w.mac, "list")[0], "NOT CONFIRMED", "complete", lacks=("WARNING", "INCOMPLETE"))
         # Old records don't say yet which backups are complete, so none is offered.
@@ -935,19 +938,19 @@ def words():
             del item["status_id"], item["unread"]
         (w.mac.root / "state.json").write_text(json.dumps(dict(state, format=1)))
         says(w.command(w.mac, "restore", number="1")[0], "don't say yet whether all of these backups are complete", "RESTORE COMPLETE")
-        says(backup(value=b.digest(known(w))), "BACKUP COMPLETE")
+        says(backup(value=b.digest(known(w))), "BACKUP SCANNED")
         state = json.loads(known(w))
         assert state["format"] == 2 and [item["unread"] for item in state["snapshots"] if item["kind"] == "drive"].count(None) == 1, state
         # Unreadable files, and what each command then says about them.
         w.unreadable = {"two.txt"}
-        says(backup(), "INCOMPLETE. Backup ", "The 1 item(s) are listed above", "could not be read", "two.txt", lacks=("BACKUP COMPLETE", "more. The full"))
+        says(backup(), "INCOMPLETE. Backup ", "The 1 item(s) are listed above", "could not be read", "two.txt", lacks=("BACKUP SCANNED", "more. The full"))
         assert "two.txt" in (w.mac.root / "unread.txt").read_text()
         newest = str(max(b.numbered(w.online.rows)))
         says(w.command(w.mac, "check", value=w.mac.values[-1])[0], "FULL CHECK COMPLETE", "INCOMPLETE, 1 unread")
         says(w.command(w.mac, "restore", number=newest)[0], "the newest backup is not known to be complete", f"The newest complete one is {int(newest) - 1}.",
              "RESTORED, BUT FILES MAY BE MISSING", "marked INCOMPLETE, 1 unread", lacks=("RESTORE COMPLETE", "one part", "that is gone"))
         w.unreadable = set()
-        says(backup(), "BACKUP COMPLETE", lacks=("could not be read",))
+        says(backup(), "BACKUP SCANNED", lacks=("could not be read",))
         says(w.command(w.mac, "check --data-only")[0], "doesn't prove that no backup is missing", "DATA CHECKED", lacks=("FULL CHECK",))
         says(w.command(w.mac, "restore", path="/")[0], "RESTORE COMPLETE", "/Restored-", lacks=("one part", "MISSING", "marked", "that is gone"))
         says(w.command(w.mac, "restore", path="/two.txt")[0], "SELECTED FILES RESTORED", "/Part-", "only one part of that backup: /two.txt", lacks=("RESTORE COMPLETE", "MISSING"))
@@ -978,7 +981,7 @@ def words():
         state = json.loads(known(w))
         state["snapshots"][-1].update(status_id=None, unread=None)
         (w.mac.root / "state.json").write_text(json.dumps(state))
-        says(w.command(w.mac, "backup", value=b.digest(known(w)))[0], "is marked complete. This Mac had not recorded that yet", "BACKUP COMPLETE")
+        says(w.command(w.mac, "backup", value=b.digest(known(w)))[0], "is marked complete. This Mac had not recorded that yet", "BACKUP SCANNED")
         assert [item["unread"] for item in json.loads(known(w))["snapshots"] if item["kind"] == "drive"] == [0, 0]
     with case() as w:  # A Mac with records keeps them, whatever recover shows.
         value = w.mac.values[-1]
@@ -1077,11 +1080,14 @@ def connection():
                  patch.object(b.os.path, "lexists", lambda path: change is not None or path.name != spoiled), \
                  patch.object(type(tools), "lstat", lstat), patch.object(type(tools), "resolve", lambda self: self), \
                  patch.object(type(tools), "is_symlink", lambda self: spoiled == "link"), \
-                 patch.object(b.subprocess, "check_output", lambda command: listing.encode()):
+                 patch.object(b.subprocess, "check_output", lambda command: listing.encode()), patch.object(b, "check_builds"):
                 if words and not (spoiled == "link" and change is None):
                     refuses(words, REAL["check_tools"])
                 elif not words:
                     REAL["check_tools"]()
+    with tempfile.TemporaryDirectory() as folder, patch.object(b, "TOOLS", Path(folder)):
+        (Path(folder) / "restic").write_bytes(b"different build")
+        refuses("reviewed build", b.check_builds)
     for answers, fine in ((("restic 0.20.0 compiled", "rclone v1.76.1"), True), (("restic 1.0.0", "rclone v1.100.0"), True),
                           (("restic 0.19.9", "rclone v1.76.1"), False), (("restic 0.20.0", "rclone v1.76.0"), False),
                           (("restic 0.20.0-dev", "rclone v1.76.1"), False), (("evil 9.9.9", "rclone v1.76.1"), False)):

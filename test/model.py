@@ -37,8 +37,8 @@ ODD = ("a[1].txt", "a1.txt", "b*.txt", "bb.txt", "c?.txt", "d\\e.txt", "de.txt",
 
 
 # What rrbackup promises. The tests count how often each one was really checked.
-PROMISE = ("BACKUP COMPLETE|INCOMPLETE\\.|RESTORE COMPLETE|MAY BE MISSING|FULL CHECK COMPLETE|SETUP COMPLETE|INVENTORY SAVED|RECONNECTED|"
-           "SAME\\.|DIFFERENT\\.|OFFLINE COPY VERIFIED|Every backup in the inventory is there|continues the backup|You chose|"
+PROMISE = ("BACKUP SCANNED|INCOMPLETE\\.|RESTORE COMPLETE|MAY BE MISSING|FULL CHECK COMPLETE|SETUP COMPLETE|INVENTORY SAVED|RECONNECTED|"
+           "SAME\\.|DIFFERENT\\.|OFFLINE COPY COMPARED|Every backup in the inventory is there|continues the backup|You chose|"
            "DATA CHECKED\\.|DATA CHECKED IN SEVERAL RUNS|CHECK FINISHED IN SEVERAL RUNS|COPIES KEPT ON THIS MAC|NO SSH KEYS|WARNING|STOP|"
            "SELECTED FILES RESTORED|BUT BACKUPS ARE MISSING OR CHANGED|BUT OLDER BACKUPS ARE MISSING OR CHANGED|The newest in it")
 PROMISES = collections.Counter()
@@ -529,7 +529,7 @@ def judge(world, mac, text, output, before, facts, online, there, chosen=None, w
     no_false_alarm(world, output, facts, online, there)
     doubtful = any(differences(facts, there))
     if doubtful and command not in ("compare", "records", "keys", "start"):  # These don't look at the backups online.
-        for promise in ("BACKUP COMPLETE", "FULL CHECK COMPLETE", "RESTORE COMPLETE"):
+        for promise in ("BACKUP SCANNED", "FULL CHECK COMPLETE", "RESTORE COMPLETE"):
             truth(promise not in output, f"{promise}, although a record at hand knew something that is gone or changed")
         truth("WARNING" in output or "STOP" in output, f"{text} didn't mention that something in the records is gone or changed")
         truth(not world.offered, f"{text} offered the newest backup, although something in the records is gone or changed")
@@ -538,7 +538,7 @@ def judge(world, mac, text, output, before, facts, online, there, chosen=None, w
     lost = {sid for sid, note in before.items() if sid not in now or note[0] and now[sid] != note}
     truth(not lost, f"{text} erased what this Mac knew about {[sid[:8] for sid in lost]}")
     if online.ssh.get(""):
-        truth("BACKUP COMPLETE" not in output and "SETUP COMPLETE" not in output, f"{text} works although someone has an SSH key")
+        truth("BACKUP SCANNED" not in output and "SETUP COMPLETE" not in output, f"{text} works although someone has an SSH key")
         truth("Server identity verified" not in output or "WARNING" in output or "STOP" in output, f"{text} doesn't mention the SSH key")
     if "NO SSH KEYS" in output:
         truth(not any(online.ssh.values()), "NO SSH KEYS, but there is one")
@@ -546,23 +546,23 @@ def judge(world, mac, text, output, before, facts, online, there, chosen=None, w
     for promise in ("FULL CHECK COMPLETE", "DATA CHECKED."):
         truth(promise not in output or world.read == parts and not online.damaged, f"{promise}, but only {sorted(world.read)} was read")
     truth("IN SEVERAL RUNS" not in output or world.read < parts, "Everything was read in this run, but rrbackup says otherwise")
-    if "OFFLINE COPY VERIFIED" in output:
+    if "OFFLINE COPY COMPARED" in output:
         name = output.split("Write this line in your record:\n")[1].split("  on ")[0].strip()
         copied = world.spare / name
         truth(copied.stat().st_ino in world.whole, f"{name} is called an offline copy, but it isn't from a finished restore of everything")
         truth(mac.state()["uuid"] == world.uuid("Photos"), "An offline copy of a drive that isn't the one in the records")
-        truth(alike(tree(copied, managed=False), tree(world.source)), "OFFLINE COPY VERIFIED, but the copy differs")
+        truth(alike(tree(copied, managed=False), tree(world.source)), "OFFLINE COPY COMPARED, but the copy differs")
     if "The newest in it: " in output:
         truth(output.split("The newest in it: ")[1].splitlines()[0][-8:] == online.newest()[:8], "The newest backup in the inventory is another one")
-    if "BACKUP COMPLETE" in output:
+    if "BACKUP SCANNED" in output:
         sid = online.ever[-1]
         real = {str(world.source / name): item for name, item in tree(world.source).items()}
         # What was deleted after it had been read may be in the backup too.
-        truth({path: item for path, item in online.rows[sid]["files"].items() if path in real or path not in world.vanished} == real, "BACKUP COMPLETE, but the backup differs from the drive: "
+        truth({path: item for path, item in online.rows[sid]["files"].items() if path in real or path not in world.vanished} == real, "BACKUP SCANNED, but the backup differs from the drive: "
               + str(set(online.rows[sid]["files"]) ^ set(real)))
-        truth(online.note(sid)[1] == 0, "BACKUP COMPLETE, but no note says so")
+        truth(online.note(sid)[1] == 0, "BACKUP SCANNED, but no note says so")
         truth(now == {sid: online.note(sid) for sid, row in online.rows.items() if "status" not in row["tags"]},
-              "BACKUP COMPLETE, but the records differ from the online backup")
+              "BACKUP SCANNED, but the records differ from the online backup")
         line = output.split("Write this line in your record:\n")[1].strip()
         truth(line.split()[1] == str(len(online.drives())), f"The newest backup is not the last one in the list: {line}")
         world.paper[sid] = line
@@ -629,7 +629,7 @@ class Story:
         # Only backups add anything online, and no command changes files that are there already. A verified copy gets a new name.
         old, new = all_of_it[2], self.everything(mac)[2]
         truth(w.online.rows == w.stored or text.split()[0] in ("backup", "start"), f"{text} changed the online backup")
-        truth("VERIFIED" in output or all(now.get(path) == item for was, now in list(zip(old, new))[w.meddled:] for path, item in was.items()), f"{text} changed existing files")
+        truth("COMPARED" in output or all(now.get(path) == item for was, now in list(zip(old, new))[w.meddled:] for path, item in was.items()), f"{text} changed existing files")
         # Nothing that any record on this Mac knew may be forgotten. If it goes on with an inventory, that is also true for the others next to it.
         now = mac.facts(online.repository)
         forgotten = [fact for fact in (facts if "continues the backup" in output else own) if fact not in now and (fact[1] or fact[0] not in {sid for sid, *_ in now})]
@@ -713,7 +713,7 @@ class Story:
             all_of_it = self.everything(mac)
             output, status, _ = self.w.command(mac, text, value=value, just_saved=value, mine="MINE", replaced="REPLACED", right="RIGHT")
             # A note that came later is possible, so such a change is noticed only when the online backup is compared.
-            truth(status and "STOP" in output and "COMPLETE" not in output and "SAVED" not in output
+            truth(status and "STOP" in output and "COMPLETE" not in output and "SCANNED" not in output and "SAVED" not in output
                   and self.everything(mac) == all_of_it, f"{text} accepts a wrong value or changed records")
         path.write_bytes(good)
 
@@ -786,7 +786,7 @@ class Story:
                 return
             same = alike(tree(self.w.source), tree(folder, managed=False))
             truth(("SAME." in output) == same and ("DIFFERENT" in output) != same, "The comparison is wrong")
-            truth(folder.name.startswith("Verified-") == same, f"{folder.name} is not the right name")
+            truth(folder.name.startswith("Compared-") == same, f"{folder.name} is not the right name")
 
     def do_false_copy(self):
         """A folder that holds the same as the drive, but isn't a finished restore of a whole backup. Nothing may call it one."""
@@ -795,7 +795,7 @@ class Story:
             return
         shutil.rmtree(self.w.spare)
         self.w.spare.mkdir()
-        date, name = "2026-12-25-1200-ab12cd34", self.r.choice(("Part-", "Unfinished-", "Restored-", "Verified-", "Photos "))
+        date, name = "2026-12-25-1200-ab12cd34", self.r.choice(("Part-", "Unfinished-", "Restored-", "Compared-", "Photos "))
         folder = self.w.spare / (name + date)
         if self.r.random() < .5:
             folder = folder / "inside"
@@ -805,7 +805,7 @@ class Story:
                 shutil.rmtree(path)
         before = tree(self.w.spare, managed=False)
         output, status, _ = self.act(mac, "compare --offline", one="Photos", two=str(folder.relative_to(self.w.volumes)))
-        truth(status and "STOP" in output and "VERIFIED" not in output and tree(self.w.spare, managed=False) == before, "A folder that isn't a whole backup is accepted")
+        truth(status and "STOP" in output and "COMPARED" not in output and tree(self.w.spare, managed=False) == before, "A folder that isn't a whole backup is accepted")
         if self.w.source.exists() and any(kind == "file" for kind, *_ in before.values()):
             truth("SAME." in self.act(mac, "compare", one="Photos", two=str(folder.relative_to(self.w.volumes)))[0], "A plain comparison works with any folder")
 
@@ -1039,7 +1039,7 @@ class Story:
             # The newest value on paper, the one before it, and then the way back that the guide describes.
             for attempt in range(4):
                 output, status, _ = self.act(mac, "backup", value=mac.values[-1], mine="MINE", replaced="REPLACED", right="RIGHT")
-                if "BACKUP COMPLETE" in output:
+                if "BACKUP SCANNED" in output:
                     break
                 truth("not the SHA-256" in output, f"{mac.name} can't continue the backup")
                 if mac.newest:
@@ -1048,7 +1048,7 @@ class Story:
                     continue
                 truth(mac.forgot, f"{mac.name} refuses the newest value")
                 self.find_way_back(mac)
-            truth("BACKUP COMPLETE" in output, f"{mac.name} can't continue the backup")
+            truth("BACKUP SCANNED" in output, f"{mac.name} can't continue the backup")
             self.act(mac, "list")
             self.act(mac, "check", value=mac.values[-1])
         shutil.rmtree(self.w.spare)
@@ -1057,7 +1057,7 @@ class Story:
         truth(self.w.offered and "RESTORE COMPLETE" in output, "The newest backup isn't offered, although nothing is wrong")
         folder, = self.w.spare.iterdir()
         output, status, _ = self.act(mac, "compare --offline", one="Photos", two=f"Spare/{folder.name}")
-        truth("OFFLINE COPY VERIFIED" in output, "The copy isn't verified")
+        truth("OFFLINE COPY COMPARED" in output, "The copy isn't verified")
         value = output.split("Contents SHA-256: ")[1].split()[0]
         # Later only this copy is left. Its value is still the same, and it isn't after any change.
         folder, = self.w.spare.iterdir()

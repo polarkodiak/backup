@@ -306,12 +306,12 @@ def offline_copy():
                 record(same)
                 record(other)
                 seen = compare(other)
-                assert "different physical drive" in seen and "SAME. All 1 files" in seen and "OFFLINE COPY VERIFIED" in seen
-                assert not (other / "Restored-x").exists() and (other / "Verified-x/photo.jpg").is_file()
+                assert "different physical drive" in seen and "SAME. All 1 files" in seen and "OFFLINE COPY COMPARED" in seen
+                assert not (other / "Restored-x").exists() and (other / "Compared-x/photo.jpg").is_file()
                 refuses("same physical drive", compare, same)
                 # Finder's name for it doesn't matter, only this Mac's record of that folder.
-                (other / "Verified-x").rename(other / "Restored-x")
-                assert "OFFLINE COPY VERIFIED" in compare(other)
+                (other / "Compared-x").rename(other / "Restored-x")
+                assert "OFFLINE COPY COMPARED" in compare(other)
         finally:
             for image in images:
                 image.close()
@@ -319,30 +319,27 @@ def offline_copy():
 
 
 def updates():
-    """Start from old versions and run the update commands. The guide must print exactly these."""
-    commands = [f"sudo {PLACE}/tools/restic self-update", f"sudo {PLACE}/tools/rclone selfupdate"]
+    """Reject an unreviewed build even when root owns it and it claims a newer version."""
+    root = Path(__file__).resolve().parents[1]
     for folder in b.PROVIDERS:
-        guide = (Path(__file__).resolve().parents[1] / folder / "README.md").read_text()
-        assert [line.strip() for line in guide.splitlines() if line.strip().startswith("sudo /Library")] == commands
-    with tempfile.TemporaryDirectory() as work:
-        shell("curl -fsSL https://github.com/restic/restic/releases/download/v0.19.0/restic_0.19.0_darwin_arm64.bz2"
-              " | bunzip2 > restic && curl -fsSLO https://downloads.rclone.org/v1.70.0/rclone-v1.70.0-osx-arm64.zip"
-              " && unzip -q -j rclone-v1.70.0-osx-arm64.zip rclone-v1.70.0-osx-arm64/rclone"
-              " && echo 'f6c965a0f7f59464614130d79246479d48e2aa6780c34d27df6e48c8ee0308bd  restic' | shasum -a 256 -c"
-              " && echo '9e4b332e90ab9e3820d40840ada2758f54830b9b7dd0b8204c29cc497d4e97f0  rclone' | shasum -a 256 -c"
-              f" && sudo install -o root -g wheel -m 755 restic rclone {PLACE}/tools/", cwd=work)
-    refuses("too old", b.check_versions, b.base_environment())
-    for command in commands:
-        # The token only avoids GitHub's limit on anonymous requests from shared machines.
-        # restic can use one since version 0.19.
-        shell(command.replace("sudo ", "sudo --preserve-env=GITHUB_ACCESS_TOKEN "))
-    b.check_tools()
+        guide = (root / folder / "README.md").read_text()
+        assert "self-update" not in guide and "selfupdate" not in guide
+    with tempfile.TemporaryDirectory() as folder:
+        for name in b.TOOL_HASHES:
+            marker = Path(folder) / "executed"
+            path = Path(folder) / name
+            path.write_text(f"#!/bin/sh\ntouch '{marker}'\necho '{name} 99.0.0'\n")
+            shell(f"sudo install -o root -g wheel -m 755 {name} {PLACE}/tools/", cwd=folder)
+            refuses("reviewed build", b.check_tools)
+            subprocess.run(["sh", str(root / "install.sh")], check=True)
+            assert not marker.exists()
+            b.check_tools()
     b.check_versions(b.base_environment())
-    print("PASS updates of restic and rclone")
+    print("PASS reviewed builds only")
 
 
 def install_again():
-    """Installing again keeps newer tools, unless someone could have changed them or the person wants them replaced."""
+    """Installing again restores both reviewed builds."""
     root = Path(__file__).resolve().parents[1]
 
     def install(*options):
@@ -364,7 +361,7 @@ def install_again():
         for name, other in (("restic", "rclone"), ("rclone", "restic")):
             path = PLACE / "tools" / name
             put(name, newer[name])
-            assert f"Keeping {name} 99." in install() and not ours(name) and ours(other), name
+            assert "Keeping" not in install() and ours(name) and ours(other), name
             for change in (f"chmod g+w {path}", f"chmod o+w {path}", f"chown $USER {path}", f"chmod g+w {PLACE}/tools",
                            f"chmod +a 'everyone allow write' {path}", f"chmod +a 'everyone allow add_file' {PLACE}/tools"):
                 put(name, newer[name])

@@ -138,7 +138,7 @@ def main():
                 return output
             files = 0
             for what, change, noticed in changes():
-                one, two = shelf / "Verified-2026-12-25-1530-ab12cd34", drives / "Photos"
+                one, two = shelf / "Compared-2026-12-25-1530-ab12cd34", drives / "Photos"
                 for root in (one, two):
                     root.mkdir()
                     fill(root)
