@@ -240,10 +240,13 @@ def check_provider(folder, provider, pages):
 
 
 def check_installer_step(pages):
-    """The guide's check accepts only the right value. The guides show none, because it must not come from GitHub."""
+    """The guide's check accepts only the right value. Only the two emergency tool pins may appear. Keep the installer digest independent."""
     for folder in b.PROVIDERS:
         for name in ("README.md", "RECOVERY.md"):
-            assert not re.search(r"[0-9a-fA-F]{64}", pages[f"{folder}/{name}"]), f"{folder}/{name} shows a SHA-256"
+            values = re.findall(r"[0-9a-fA-F]{64}", pages[f"{folder}/{name}"])
+            expected = list(b.TOOL_HASHES.values()) if name == "RECOVERY.md" else []
+            assert sorted(values) == sorted(expected), f"{folder}/{name} shows an unexpected SHA-256"
+            assert digest("install.sh") not in values
         commands = [body for _, body in blocks(pages[f"{folder}/README.md"]) if "SHA-256 of the installer" in body]
         # Before the installation in step 2, and for the copy in step 8, which check_folder tries.
         assert len(commands) == 2 and "--check" not in commands[0] and "--check" in commands[1], commands
