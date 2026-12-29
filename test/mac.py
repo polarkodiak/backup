@@ -182,14 +182,15 @@ def answers():
             (entry, container), = b.apfs_volumes("APFSVolumeUUID", b.describe_volume(drive)["VolumeUUID"])
             whole = container["PhysicalStores"][0]["DeviceIdentifier"]
             pairs = dict(volume=(like.info("/Volumes/Answers"), b.describe_volume(drive)), part=(like.info("disk4s2"), b.describe_volume(whole)),
+                         device=(like.info("disk4"), b.describe_volume(b.describe_volume(whole)["ParentWholeDisk"])),
                          container=(like.containers()[0], container), entry=(like.containers()[0]["Volumes"][0], entry))
+            wrong = {}
             for what, (ours, real) in pairs.items():
                 print(f"What macOS says about a {what}:", {key: value for key, value in real.items() if key != "Volumes"})
-                other = {key: (value, real.get(key)) for key, value in ours.items() if type(real.get(key)) is not type(value)}
-                assert not other, f"macOS answers differently about a {what}: {other}"
-            differing = {key: (value, entry[key]) for key, value in pairs["entry"][0].items() if key not in ("DeviceIdentifier", "APFSVolumeUUID") and entry[key] != value}
-            assert not differing, differing
-            assert b.describe_volume(b.describe_volume(whole)["ParentWholeDisk"])["WholeDisk"] is True
+                wrong.update({(what, key): (value, real.get(key)) for key, value in ours.items() if type(real.get(key)) is not type(value)})
+            wrong.update({("entry", key): (value, entry.get(key)) for key, value in pairs["entry"][0].items()
+                          if key not in ("DeviceIdentifier", "APFSVolumeUUID") and entry.get(key) != value})
+            wrong.update({(what, "WholeDisk"): real.get("WholeDisk") for what, (ours, real) in pairs.items() if ours.get("WholeDisk") not in (None, real.get("WholeDisk"))})
             # Until macOS has encrypted everything, the drive isn't accepted.
             with open(volumes.plain / "data", "wb") as file:
                 for _ in range(96):
@@ -213,6 +214,7 @@ def answers():
                 time.sleep(.1)
             print("While macOS encrypts a drive, it says:", *seen, sep="\n  ")
             assert accepted, "macOS didn't finish encrypting the drive"
+            assert not wrong, f"macOS answers differently: {wrong}"
         finally:
             volumes.close()
     print("PASS the answers of macOS")

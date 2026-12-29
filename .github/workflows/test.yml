@@ -33,13 +33,6 @@ jobs:
           /usr/bin/python3 test/matrix.py
           /usr/bin/python3 test/invariants.py
           /usr/bin/python3 test/refusals.py
-      - name: Play random stories, with changes at every moment and wrong answers
-        if: ${{ !cancelled() }}
-        working-directory: ${{ runner.temp }}/copy
-        run: |
-          /usr/bin/python3 test/model.py 90 "$GITHUB_RUN_NUMBER"00000
-          /usr/bin/python3 test/meanwhile.py 90 "$GITHUB_RUN_NUMBER"
-          /usr/bin/python3 test/unsaid.py 60 "$GITHUB_RUN_NUMBER"
       - name: Install as the guide says
         if: ${{ !cancelled() }}
         # The first step has tried the guide's check of the installer, with right and wrong values.
@@ -58,6 +51,13 @@ jobs:
           RRBACKUP: /Library/RRBackup/rrbackup
           GITHUB_ACCESS_TOKEN: ${{ github.token }}
         run: /usr/bin/python3 test/mac.py
+      - name: Play random stories, with changes at every moment and wrong answers
+        if: ${{ !cancelled() }}
+        working-directory: ${{ runner.temp }}/copy
+        run: |
+          /usr/bin/python3 test/model.py 90 "$GITHUB_RUN_NUMBER"00000
+          /usr/bin/python3 test/meanwhile.py 90 "$GITHUB_RUN_NUMBER"
+          /usr/bin/python3 test/unsaid.py 60 "$GITHUB_RUN_NUMBER"
       - name: Install again and run every scenario
         if: ${{ !cancelled() }}
         working-directory: ${{ runner.temp }}/copy

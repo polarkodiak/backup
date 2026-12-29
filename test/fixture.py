@@ -208,14 +208,17 @@ class Drives:
         """diskutil info -plist, for a volume by its path, or for a device by its name."""
         if isinstance(path, str) and "/" not in path:
             whole = path.partition("s2")[0]
-            return dict(dict(DeviceIdentifier=path, ParentWholeDisk=whole, WholeDisk=path == whole, BusProtocol="USB", VirtualOrPhysical="Physical",
-                             Internal=False), **self.devices[whole])
+            answer = dict(dict(DeviceIdentifier=path, ParentWholeDisk=whole, WholeDisk=path == whole, BusProtocol="USB", VirtualOrPhysical="Physical",
+                               Internal=False), **self.devices[whole])
+            if path != whole:
+                answer.pop("VirtualOrPhysical", None)  # macOS says this only about a whole device, not about a part or a volume.
+            return answer
         drive = self.known.get(Path(path).name)
         if not drive:
             raise subprocess.CalledProcessError(1, ["/usr/sbin/diskutil", "info", "-plist", str(path)], b"", b"Could not find disk")
         return dict(dict(MountPoint=str(path), Internal=False, FilesystemType="apfs", FileVault=True, Encryption=True, Locked=False,
                          DeviceIdentifier=drive.volume, ParentWholeDisk=drive.volume[:-2], VolumeName=Path(path).name, VolumeUUID=drive.uuid,
-                         BusProtocol="USB", VirtualOrPhysical="Unknown"), **drive.info)
+                         BusProtocol="USB"), **drive.info)
 
     def containers(self):
         """diskutil apfs list -plist. The volumes on one device are in one container here."""
