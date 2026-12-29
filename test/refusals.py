@@ -1360,6 +1360,18 @@ def unread_answers():
                 else:
                     raise AssertionError(f"goes on after an answer that can't be read: {script}")
                 assert time.monotonic() - began < 20, "restic was left waiting"
+            # restic ends before it has read its password. Then its own words count, not that nobody took the password.
+            (place / "restic").write_text("#!/bin/sh\necho 'Fatal: my own words' >&2\nexit 1\n")
+            real, printed = b.reading, io.StringIO()
+            with patch.object(b, "reading", lambda process, *rest: (process.wait(), real(process, *rest))[1]), contextlib.redirect_stderr(printed):
+                try:
+                    box.restic("ls")
+                except b.subprocess.CalledProcessError as problem:
+                    assert problem.returncode == 1 and b"my own words" in problem.stderr, problem.stderr
+                else:
+                    raise AssertionError("restic ended with an error, and nobody noticed")
+                assert box.visible("restore", take=refuse) == 1 and "my own words" in printed.getvalue(), printed.getvalue()
+                refuses("my own words", lambda: box.backup(place))
     # With --json, restic puts its own messages into JSON. rclone doesn't.
     for text, said in (('{"message_type":"error","error":{"message":"denied"},"during":"restore","item":"/a"}\n', "denied\n"), ("plain\n", "plain\n"), ("5\n", "5\n"),
                        ('{"message_type":"exit_error","code":1,"message":"Fatal"}\n', "Fatal\n"), ('{"message_type":"error"}\n', '{"message_type":"error"}\n'), ("[]\n", "[]\n")):

@@ -703,6 +703,15 @@ class Box:
                 "-o", "rclone.program=" + tool("rclone"), *limit,
                 "-o", "rclone.args=serve restic --stdio --b2-hard-delete --append-only", *args]
 
+    def unlock(self, process):
+        """Give restic its password. It can have ended before, for example because of its settings. That is no problem of this
+        Mac, and restic's own words say what it is. They are read after this, together with its status."""
+        try:
+            process.stdin.write(self.password)
+            process.stdin.close()
+        except BrokenPipeError:
+            pass
+
     def watched(self, args, say, stop_if_damaged=True, take=None):
         """Run restic. Everything that it reports goes to say, and each line of its output to take. Returns its status.
 
@@ -714,8 +723,7 @@ class Box:
         failures, broken = {}, []
         reader = reading(process, process.stdout if take else None, take, broken)
         try:
-            process.stdin.write(self.password)
-            process.stdin.close()
+            self.unlock(process)
             for line in process.stderr:
                 text = told(line)
                 damaged = re.search(r"ERROR : (\S+): .*(?:" + DAMAGE + ")", text)
@@ -890,8 +898,7 @@ class Box:
 
         reader = reading(process, process.stderr, read_error, broken)
         try:
-            process.stdin.write(self.password)
-            process.stdin.close()
+            self.unlock(process)
             for line in process.stdout:
                 item = json.loads(line)
                 if item.get("message_type") == "status":
