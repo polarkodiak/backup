@@ -279,7 +279,7 @@ A backup counts only once you have restored it. Until the end of this step, don'
    - Save the value after `Contents SHA-256`, including the `2-` in front, where you save your inventory values, next to the folder's name. After reconnecting, run `rrbackup compare` once more on the same two folders. Check for `SAME` and the same value. A mismatch needs investigation before you rely on the copy. It says nothing about dates.
    - If it says `DIFFERENT` or `CHANGED DURING THE COMPARISON`, see [The copy is different](RECOVERY.md#the-copy-is-different). If it stops before comparing, see [Not an offline copy](RECOVERY.md#not-an-offline-copy).
    - Then open some files of every kind on the drive you back up, and a photo library if you have one. Don't open any on `Second Copy`: some apps change a file when they open it.
-6. If your own drive was already encrypted before you started, give it the new password now. In Disk Utility, click its name and choose **File > Change Password**. Enter the old password, then **Drive** from Sheet 1, exactly as written. Eject the drive, connect it again and unlock it from paper. If that fails, your files are safe on `Second Copy` and in the online backup.
+6. If your own drive was already encrypted before you started, give it the new password now. In Disk Utility, click its name and choose **File > Change Password**. Enter the old password, then **Drive** from Sheet 1, exactly as written. Eject the drive, connect it again and unlock it from paper. If that fails, keep the drive and use the recovery guide with your other copies.
 7. Look for SSH keys, with which someone could log in without your password. Type `HostBrr`, the username and **Access**, and wait for `NO SSH KEYS`. That is only about the places it names. It says nothing about DirectAdmin, FTP accounts or connections that are already open.
 
    ```sh
@@ -371,4 +371,4 @@ Do this once after step 8, and then every year. It shows whether you could start
 - Top-level folders that macOS manages: `.Spotlight-V100`, `.Trashes`, `.fseventsd`, `.TemporaryItems` and `.DocumentRevisions-V100`. **`.Trashes` is the drive's Trash,** so what is in it is not backed up. rrbackup names each folder that it leaves out. A file or link with one of these names is yours, so it is backed up.
 - Creation dates, the Finder's Locked setting and access control lists. File contents, folders, modification dates and Finder tags are kept.
 - Files on other drives, files on a drive or disk image that is connected in a folder of this one, and files that exist only in iCloud or another cloud service.
-- What a file was at a moment between two backups. Each backup holds the drive as it was during that backup.
+- What a file was at a moment between two backups. Files are read at different times during a backup.

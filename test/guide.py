@@ -974,7 +974,7 @@ MEANINGS = [
     (r"^Turn on \*\*SSH Support.*, but \*\*only for the Storage Box itself", None, open_storage(False)),
     (r"^Go back to point 1 of \[Restore without|^As soon as your files are back, turn off|^When (you|your files).* (can|again).*do the rest of", None, "see"),
     (r"^See \[Server identity\]|^Compare dates and IDs with your|^RUN read -r \"SID|^\[Erase an empty drive\].*Case-sensitive", None, "see"),
-    (r"^This removes shared programs|^First preserve every required inventory|^Keep both idle|^Wait for encryption to finish|^If the check still fails", None, "see"),
+    (r"^Even if the folder was renamed|^This removes shared programs|^First preserve every required inventory|^Keep both idle|^Wait for encryption to finish|^If the check still fails", None, "see"),
     (r"^This removes the program|^RUN sudo rm -rf /Library|^Remove the records only if|^First open your files on another|^RUN rm -rf ~/.rrbackup", None, "see"),
     (r"^\| `(What setup created online|This backup is from a case|is complete was changed|Operation not permitted|An access control list|These backups were made from|only in the copy|The drive changed)", None, "see"),
 ]

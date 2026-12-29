@@ -26,10 +26,13 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/copy"
           git archive HEAD | tar -x -C "$RUNNER_TEMP/copy"
-      - name: Check the documentation, every refusal and every promise
+      - name: Check the installer and documentation
         working-directory: ${{ runner.temp }}/copy
         run: |
           /usr/bin/python3 test/docs.py
+      - name: Exercise recovery, refusals and reported results
+        working-directory: ${{ runner.temp }}/copy
+        run: |
           /usr/bin/python3 test/guide.py
           /usr/bin/python3 test/by_hand.py
           /usr/bin/python3 test/matrix.py

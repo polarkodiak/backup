@@ -1,6 +1,8 @@
 # Encrypted backup of an external Mac drive
 
-rrbackup backs up one external drive to online storage. Your files are encrypted twice on your Mac before they leave it, with passwords stronger than 256 bits. It is for Macs with Apple silicon (M1 or later) and macOS 26 or later.
+rrbackup backs up one external drive to online storage. Your files are encrypted twice on your Mac before they leave it, using independent randomly generated passwords. It is for Macs with Apple silicon (M1 or later) and macOS 26 or later.
+
+**Before you trust a copy**, close apps that write to the drive. Keep the originals and a disconnected copy. A live scan can miss a change. Restore to a spare encrypted drive and compare again after reconnecting it. Older folders named `Verified-…` still work. New comparisons use `Compared-…`.
 
 It works with two providers. **Choose one and follow only its guide.** Each guide is complete, from securing the Mac to getting your files back.
 

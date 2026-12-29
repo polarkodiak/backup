@@ -634,7 +634,7 @@ def changing(c):
     places = ("the originals: ", c.source.name), ("the copy: ", f"{c.spare.name}/{c.restored(seen).name}")
     for act in (lambda: log.write_text("changed"), lambda: (c.restored(seen) / "new").write_text("added"), lambda: (c.source / "Trips").rename(c.source / "Trips 2")):
         terminal = c.begin("compare", *places)
-        terminal.expect("until the end.")
+        terminal.expect("Keep them idle.")
         act()
         seen_now = c.finish(terminal)
         assert terminal.status and ("CHANGED DURING THE COMPARISON" in seen_now or "DIFFERENT" in seen_now) and "SAME. " not in seen_now, seen_now
