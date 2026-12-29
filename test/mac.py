@@ -62,20 +62,14 @@ def installed():
     print("PASS installation and its protection")
 
 
-def only_commands(body):
-    """A block without its texts. But a command can be inside quotation marks too, as in "$(ssh-keygen ...)"."""
-    return re.sub(r'"([^"\n]*)"', lambda text: " ".join(re.findall(r"(?:\$\(|\|).*", text[1])), re.sub(r"'[^']*'", "", body))
-
-
 def own_programs():
     """Every program that the guides use is part of macOS itself. python3 and git are not: until someone installs Apple's
     command line tools, those files only open a window that offers to install them. The installer needs python3 and asks."""
     used = set()
     for page in Path(__file__).resolve().parents[1].glob("*/*.md"):
-        for _, body in docs.blocks(page.read_text()):
-            used |= {word for word in re.findall(r"[a-z][a-z0-9_-]+", only_commands(body))
-                     if any((Path(folder) / word).is_file() for folder in ("/bin", "/usr/bin", "/sbin", "/usr/sbin"))}
-    assert {"cmp", "find", "shasum", "jq", "plutil", "diskutil", "ssh-keyscan", "ssh-keygen", "fdesetup", "mktemp", "cut", "od"} <= used, used
+        used |= {word for word in docs.commands_in(page.read_text())
+                 if any((Path(folder) / word).is_file() for folder in ("/bin", "/usr/bin", "/sbin", "/usr/sbin"))}
+    assert docs.PROGRAMS <= used, used
     for name in sorted(used - {"xcode-select"}):  # This one is there to install the others.
         path = next(Path(folder) / name for folder in ("/bin", "/usr/bin", "/sbin", "/usr/sbin") if (Path(folder) / name).is_file())
         opened = subprocess.run(["otool", "-L", str(path)], capture_output=True, text=True).stdout
@@ -240,16 +234,16 @@ def foreign_drive():
             attribute(new / "Trips/caf\u00e9.txt", "blue")
             # What macOS really writes there. The other tests imitate it.
             seen, tagged = {}, old / "Trips/caf\u00e9.txt"
-            for name, value in ((None, None), ("com.apple.FinderInfo", "4a504547676f676c" + "00" * 24), ("com.apple.metadata:_kMDItemUserTags", "ff" * 90), ("empty", ""),
+            for tag, value in ((None, None), ("com.apple.FinderInfo", "4a504547676f676c" + "00" * 24), ("com.apple.metadata:_kMDItemUserTags", "ff" * 90), ("empty", ""),
                                 ("com.apple.ResourceFork", "00" * 300)):
-                for place in (old, new) if name else ():
-                    subprocess.run(["xattr", "-wx", name, value, str(place / "Trips/caf\u00e9.txt")], check=True)
+                for place in (old, new) if tag else ():
+                    subprocess.run(["xattr", "-wx", tag, value, str(place / "Trips/caf\u00e9.txt")], check=True)
                 body = tagged.with_name("._" + tagged.name).read_bytes()
                 parts = {kind: body[start:start + length] for kind, start, length in
                          (struct.unpack(">III", body[26 + 12 * number:38 + 12 * number]) for number in range(struct.unpack(">H", body[24:26])[0]))}
-                print(f"A companion file after setting {name}: {len(body)} bytes,", {kind: (len(part), part[:32].hex()) for kind, part in parts.items()}, "attributes:",
+                print(f"A companion file after setting {tag}: {len(body)} bytes,", {kind: (len(part), part[:32].hex()) for kind, part in parts.items()}, "attributes:",
                       {key: len(value) for key, value in b.attributes(tagged).items()})
-                seen[name] = parts, b.companion(tagged.with_name("._" + tagged.name), tagged)
+                seen[tag] = parts, b.companion(tagged.with_name("._" + tagged.name), tagged)
             assert all(fine for _, fine in seen.values()), seen
             assert seen[None][0].get(2, NO_FORK) == NO_FORK, seen[None][0][2]
 

@@ -32,11 +32,11 @@ e3ee90585462daaf3fd977aae232baa664c8a7628a53bc9ee97ab6ed0ee9c4ac hostbrr/RECOVER
 f49dd54848af8532b8aa4dbf4c1fbd82fbc7fdf0e027388be85684996aa643e4 test/advisories.py
 a2f4bac5d66f5116a6f33458e313a2fe776a0c06d604f43a2155605feac367f5 test/by_hand.py
 34c726cbb1bc42df2387546062440add77c34e14d643e8c93e92c406663a2d77 test/cli.py
-eae2404e6966177e56934d1c104e16bd0ffd70b7cef501c54df83941452144df test/docs.py
+3fec4b126a64e466e3a899fe66f0b4bfbb3f19b6a375917039dd5bceaa5ee1ad test/docs.py
 f58edf52482a1045e33f95aaf0eb826dd19ab55e206954259d142244e564ab05 test/fixture.py
 4fb70140e413a1a0be688189ba7b6495d77089a0da1cf89177f96242b1603154 test/guide.py
 3713e0505b7f922e9edb4071c0ced972fdf1dc99ee3456972696291c61447346 test/invariants.py
-02680c0717380bc7e7fd1298b69e820b3138c553fbb8102b810af075b060a8a6 test/mac.py
+0843f52fd2b129bc94022a636a412abbf2d2eda5918a93fb59f11523c94d96e6 test/mac.py
 8e2390b1c71df714d0db2c0198f8e293437a0bb62f54b45aa68c0d4ebe567938 test/matrix.py
 5c2a71cf7a6d66adc36d11d8e88206846d1c5f4914be203e50cc7ba6526037df test/meanwhile.py
 015bf430d0717c8066a8b4a5cdbe986c96e7b30f1300be4dff31b41e59f49964 test/model.py
@@ -73,9 +73,11 @@ done <<LIST
 $FILES
 LIST
 SUM_RRBACKUP=$(printf '%s\n' "$FILES" | sed -n 's/ backup\.py$//p')
-if [ "$option" = "--check" ]; then
+if [ "$option" = "--check" ] || [ -d "$here/offline" ]; then
     matches "$SUM_RESTIC_DOWNLOAD" "$here/offline/restic.bz2" "offline/restic.bz2"
     matches "$SUM_RCLONE_DOWNLOAD" "$here/offline/rclone.zip" "offline/rclone.zip"
+fi
+if [ "$option" = "--check" ]; then
     echo "FOLDER COMPLETE. It holds the program, restic, rclone, the guides and the tests, all of them unchanged, and nothing else"
     echo "but the files named .DS_Store that Finder may have written."
     exit 0

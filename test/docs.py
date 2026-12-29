@@ -184,6 +184,19 @@ def blocks(text):
     return [(language, re.sub(f"^{space}", "", body, flags=re.M)) for space, language, body in found]
 
 
+# Programs of macOS that the guides use, among others.
+PROGRAMS = {"cmp", "find", "shasum", "jq", "plutil", "diskutil", "ssh-keyscan", "ssh-keygen", "fdesetup", "mktemp", "cut", "od"}
+
+
+def commands_in(page):
+    """Every word in the command blocks of this page that isn't only text. But a command can be inside quotation marks too, as in
+    "$(ssh-keygen ...)"."""
+    def without(text):
+        return " ".join(re.findall(r"(?:\$\(|\|).*", text[1] or ""))
+    # From left to right, because each kind of quotation mark can be inside the other.
+    return {word for _, body in blocks(page) for word in re.findall(r"[a-z][a-z0-9_-]+", re.sub(r"""\"([^"\n]*)"|'[^']*'""", without, body))}
+
+
 def sections(text):
     """The text under each heading, and the headings in order. Lines in command blocks aren't headings."""
     result, title, inside = {}, "", False
@@ -378,6 +391,8 @@ def main():
     check_installer_step(pages)
     check_builds()
     check_deletions(pages)
+    words = commands_in("\n".join(pages.values()))
+    assert PROGRAMS <= words and not words & {"doesn", "know", "place"}, f"commands and texts were mixed up: {PROGRAMS - words} {sorted(words)}"
     print("PASS documentation: links, commands, messages, SHA-256 values, server identities and both guides")
 
 
