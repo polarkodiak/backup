@@ -718,6 +718,14 @@ def another_mac():
             other = w.base / "other.json"
             other.write_text(text)
             w.stops("recover", "not a complete inventory", mac=new, file=str(other), with_it=b.digest(text.encode()))
+        # The note about a backup was stored after this inventory was saved. So the inventory says nothing about the note.
+        older = json.loads(path.read_text())
+        next(item for item in older["snapshots"] if item["status_id"]).update(status_id=None, unread=None)
+        (w.base / "older.json").write_text(json.dumps(older))
+        for text, count in ((path, 0), (w.base / "older.json", 1)):
+            output = w.command(new, "recover", file=str(text), with_it=b.digest(text.read_bytes()), adopt="", **({"number": "1"} if count else {}))[0]
+            assert "Every backup in the inventory is there" in output and (output.count("is newer than this inventory"), output.count("newer than this inventory for 1 of them")) == (count, count), output
+        assert not (new.root / "state.json").exists()
         note = w.online.notes(w.online.ever[0])[0]
         kept = w.online.rows.pop(note)
         w.stops("recover", "changed or deleted", **file)

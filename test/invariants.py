@@ -8,6 +8,7 @@ import itertools
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -221,6 +222,20 @@ class Comparison(unittest.TestCase):
                         companion((9, lambda start: tag_list(a=b"b")(start - 80))), companion((9, lambda start: tag_list()(start)[:68] + b"\0\1"))):
                 (one / "._text").write_bytes(own)
                 self.assertEqual(missing(), ({"._text"}, 0), own)
+            # Even if macOS showed exactly what can be read here, each of these has a form that macOS never writes.
+            listed, zeros = companion((9, tag_list(mine=b"text"))), bytes(32)
+            place = 26 + 12 + 70  # The entry about the only tag: where its value is, how long that is, and its name.
+            for own, known in ((companion((3, b"fork")), {"com.apple.ResourceFork": b"fork"}),
+                               (struct.pack(">II16xH3I", 0x00051607, 0x00020000, 1, 2, 48, 32) + b"mine first" + zeros[10:], {"com.apple.ResourceFork": zeros[10:]}),
+                               (listed[:place + 15] + b"x" + listed[place + 16:], {"mine": b"text"}),
+                               (listed[:place] + struct.pack(">I", 30) + listed[place + 4:], {"mine": listed[-8:-4]}),
+                               (listed[:place + 4] + struct.pack(">I", 1000) + listed[place + 8:], {"mine": b"text"})):
+                (one / "._text").write_bytes(own)
+                with patch.object(b, "attributes", lambda path: known):
+                    self.assertEqual(missing(), ({"._text"}, 0), own)
+            (one / "._text").write_bytes(listed)
+            with patch.object(b, "attributes", lambda path: {"mine": b"text"}):
+                self.assertEqual(missing(), (set(), 1))
             # Whatever macOS doesn't show together with the file is only here. So it must not be passed over.
             finder, fork, odd = b"JPEGogle".ljust(32, b"\0"), b"\0\0\1\0" * 90, NO_FORK[:200] + b"mine" + NO_FORK[204:]
             for body, needs in ((companion((9, tag_list(finder, note=b"mine")), (2, fork)), {"com.apple.FinderInfo": finder, "note": b"mine", "com.apple.ResourceFork": fork}),
