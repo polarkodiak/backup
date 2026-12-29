@@ -1,5 +1,6 @@
 """Run rrbackup against the local test server. Everything else is the real program."""
 import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -39,6 +40,8 @@ if config.get("filevault") is not None:
     b.filevault_on = lambda: config["filevault"]
 if not MAC:
     b.VOLUMES = Path(config["volumes"])
+    # The programs for this computer. That only the right ones are accepted is tested in refusals.py, and on a Mac with the real ones.
+    b.BUILDS = {name: hashlib.sha256((TOOLS / name).read_bytes()).hexdigest() for name in b.BUILDS}
     b.check_tools = b.stay_awake = b.clear_clipboard = b.require_mac = lambda: None
     os.path.ismount = lambda path: Path(path).parent == b.VOLUMES and os.path.isdir(path)
     b.case_sensitive = lambda path: path.name.startswith("Case ")

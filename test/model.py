@@ -314,7 +314,7 @@ class World:
         if command == "find":
             return self.search(args[args.index("--") + 1:])
         if command == "ls":
-            return self.listing([arg for arg in args if not arg.startswith("--")])
+            return self.listing([arg for arg in args if not arg.startswith("--")], "--recursive" in args)
         assert command == "restore", command
         return self.bring_back(args)
 
@@ -358,11 +358,11 @@ class World:
                 groups.append(dict(snapshot=sid, matches=found))
         return 0, json.dumps(groups).encode(), b""
 
-    def listing(self, args):
+    def listing(self, args, all_below=False):
         sid, places = args[0], args[1:]
         lines = [json.dumps(dict(struct_type="snapshot", message_type="snapshot", id=sid))]
         for path, (kind, body, *_) in self.online.rows[sid]["files"].items():
-            if not places or any(path == place or path.rsplit("/", 1)[0] == place for place in places):
+            if not places or any(path == place or path.rsplit("/", 1)[0] == place or all_below and path.startswith(place + "/") for place in places):
                 modified, changed = self.online.rows[sid]["dates"][path]
                 item = dict(struct_type="node", message_type="node", path=path, name=path.rsplit("/", 1)[1], type={"link": "symlink"}.get(kind, kind),
                             mtime=date(modified), atime=date(modified), ctime=date(changed))
@@ -375,7 +375,8 @@ class World:
         wanted = args[args.index("--include") + 1] if "--include" in args else None
         exact = re.sub(r"\\(.)", r"\1", wanted) if wanted else ""
         files = {path[len(root):]: item for path, item in self.online.rows[sid]["files"].items() if path.startswith(root + "/")}
-        failed = False
+        truth({"--json", "--verbose=2", "--verify"} <= set(args) and args[args.index("--overwrite") + 1] == "never", "restic wouldn't say what it left out")
+        failed, said, done = False, [], dict.fromkeys(("files_restored", "files_skipped", "bytes_restored", "bytes_skipped"), 0)
         for path, (kind, body, *when) in sorted(files.items()):
             if wanted and path != exact and not path.startswith(exact + "/"):
                 continue
@@ -384,6 +385,13 @@ class World:
                 continue
             place = target / path[1:]
             place.parent.mkdir(parents=True, exist_ok=True)
+            # restic leaves alone what is there already. It says so, and goes on.
+            there, length = kind != "dir" and os.path.lexists(place), len(body) if kind == "file" else 0
+            said.append(dict(message_type="verbose_status", action="unchanged" if there else "restored", item=path, size=length))
+            done["files_skipped" if there else "files_restored"] += 1
+            done["bytes_skipped" if there else "bytes_restored"] += length
+            if there:
+                continue
             if kind == "dir":
                 place.mkdir(exist_ok=True)
             elif kind == "link":
@@ -392,7 +400,11 @@ class World:
                 place.write_bytes(b"garbage" if self.online.damaged else body.encode("latin-1"))
                 os.utime(place, ns=(when[0], when[0]))
             self.step()
-        return (1, b"", b"damaged") if self.online.damaged or failed else (0, b"", b"")
+        said.insert(1, dict(message_type="status", seconds_elapsed=1, percent_done=.5, total_files=9, files_restored=3, total_bytes=9, bytes_restored=4))
+        said.append(dict({key: value for key, value in done.items() if value}, message_type="summary", total_files=len(said) - 1))
+        output = "\n".join(map(json.dumps, said)).encode()
+        failure = json.dumps(dict(message_type="error", error=dict(message="damaged"), during="restore", item="/x")).encode()
+        return (1, output, failure) if self.online.damaged or failed else (0, output, b"")
 
     # The person ----------------------------------------------------------------------
 
@@ -475,7 +487,7 @@ def simulated(world):
     """The parts of macOS that rrbackup asks."""
     # rrbackup waits two seconds before it compares, because some drives store dates only that exactly. This one is exact.
     clock = SimpleNamespace(time=time.time, monotonic=time.monotonic, sleep=lambda seconds: None)
-    nothing = dict.fromkeys(("check_tools", "stay_awake", "clear_clipboard", "require_mac"), lambda: None)
+    nothing = dict.fromkeys(("check_tools", "check_builds", "stay_awake", "clear_clipboard", "require_mac"), lambda: None)
     with contextlib.ExitStack() as stack:
         for name, value in dict(nothing, VOLUMES=world.volumes, describe_volume=lambda path: world.drives.info(path), time=clock,
                                 apfs_containers=lambda: world.drives.containers(), case_sensitive=lambda path: False,
@@ -516,6 +528,7 @@ def no_false_alarm(world, output, facts, online, there):
             "the newest backup is not known to be complete": bool(online.drives()) and online.note(online.newest())[1] != 0,
             "holds only one part of a backup": first.startswith("WARNING: Part-"),
             "is from a restore that did not finish": first.startswith("WARNING: Unfinished-"),
+            "in this folder lead out of it": any(kind == "link" and body.startswith(("/", "..")) for row in online.rows.values() for kind, body, *_ in row["files"].values()),
         }.items() if words in first]
         truth(true, f"The model doesn't know this warning: {first}")
         truth(true[0], f"A warning without a reason: {first}")

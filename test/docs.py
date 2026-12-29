@@ -82,7 +82,7 @@ def check_folder(pages):
         def check(*options, folder=kit):
             return subprocess.run(["sh", str(folder / "install.sh"), *options], capture_output=True, text=True)
         assert check("--check").stdout.startswith("FOLDER COMPLETE. ") and not check("--check").returncode, check("--check")
-        for wrong in (("--chek",), ("--check", "x"), ("",)):
+        for wrong in (("--chek",), ("--check", "x"), ("",), ("--replace",)):
             assert "Unknown option" in check(*wrong).stderr and check(*wrong).returncode == 1, wrong
         def try_file(name):
             """Each file gets a copy of the folder for itself, so that several can be tried at the same time."""
@@ -97,7 +97,7 @@ def check_folder(pages):
                 act()
                 said = "Unexpected link at" if change == "link" else f"STOP: {name} is missing or not the expected file"
                 # Every way to run it looks at the folder first. Only --check needs the downloads.
-                for options in (("--check",),) + (((), ("--save-downloads",), ("--replace",)) if change == "changed" and "offline" not in name else ()):
+                for options in (("--check",),) + (((), ("--save-downloads",)) if change == "changed" and "offline" not in name else ()):
                     done = check(*options, folder=own)
                     assert done.returncode == 1 and said in done.stderr and "FOLDER COMPLETE" not in done.stdout, (name, change, options, done)
                 path.unlink(missing_ok=True)
@@ -111,7 +111,7 @@ def check_folder(pages):
             (path if name.endswith("/") else path.parent).mkdir(parents=True, exist_ok=True)
             if not name.endswith("/"):
                 path.write_text("x")
-            for options in (("--check",), (), ("--save-downloads",), ("--replace",)):
+            for options in (("--check",), (), ("--save-downloads",)):
                 done = check(*options)
                 assert done.returncode == 1 and "doesn't belong in this folder" in done.stderr and not done.stdout, (name, options, done)
             path.rmdir() if name.endswith("/") else path.unlink()
@@ -120,6 +120,31 @@ def check_folder(pages):
                 path.rmdir()
         for name in (".DS_Store", "hetzner/.DS_Store", "offline/.DS_Store"):
             (kit / name).write_text("x")
+        assert not check("--check").returncode, check("--check")
+        # What can't be looked at can't be called complete, whether it is a new folder or one that belongs here.
+        for name in ("hidden", "test/hidden", "hetzner", "offline", ".github/workflows", "."):
+            for mode in (0, 0o100, 0o200, 0o300, 0o400):
+                folder = kit / name
+                known = folder.exists()
+                folder.mkdir(exist_ok=True)
+                if name == "hetzner":
+                    (folder / "secret").write_text("x")
+                folder.chmod(mode)
+                try:
+                    if os.geteuid() and name != ".":
+                        for options in (("--check",), ()):
+                            done = check(*options)
+                            assert done.returncode == 1 and not done.stdout and "STOP" in done.stderr, (name, oct(mode), done)
+                            assert mode != 0o100 or "Not every folder in here can be read" in done.stderr or not known, (name, done)
+                    elif os.geteuid():
+                        done = subprocess.run(["sh", "install.sh", "--check"], cwd=kit, capture_output=True, text=True) if mode & 0o100 else check("--check")
+                        assert done.returncode and not done.stdout, (oct(mode), done)
+                finally:
+                    folder.chmod(0o755)
+                if name == "hetzner":
+                    (folder / "secret").unlink()
+                if not known:
+                    folder.rmdir()
         assert not check("--check").returncode, check("--check")
         for folder in ("test", "hetzner", ".github", "offline"):
             (kit / folder).rename(Path(place) / "elsewhere")
@@ -227,11 +252,23 @@ def check_provider(folder, provider, pages):
         assert f"`{name}`" in guide, f"{folder}/README.md does not mention {name}"
 
 
+def check_builds():
+    """The program accepts only the two programs that the installer brings, and the way without rrbackup names the same ones."""
+    text = (ROOT / "install.sh").read_text()
+    versions = {name: re.findall(rf"(?m)^{name.upper()}=([0-9.]+)$", text) for name in b.BUILDS}
+    for name, value in b.BUILDS.items():
+        assert re.findall(rf"(?m)^SUM_{name.upper()}=(\w+)$", text) == [value], f"backup.py and install.sh name another {name}"
+        for page in ROOT.glob("*/RECOVERY.md"):
+            words = page.read_text()
+            assert words.count(value) == 1 and f"{name} {versions[name][0]}" in words, f"{page} names another {name}"
+
+
 def check_installer_step(pages):
     """The guide's check accepts only the right value. The guides show none, because it must not come from GitHub."""
     for folder in b.PROVIDERS:
         for name in ("README.md", "RECOVERY.md"):
-            assert not re.search(r"[0-9a-fA-F]{64}", pages[f"{folder}/{name}"]), f"{folder}/{name} shows a SHA-256"
+            shown = set(re.findall(r"[0-9a-fA-F]{64}", pages[f"{folder}/{name}"]))
+            assert shown == (set(b.BUILDS.values()) if name == "RECOVERY.md" else set()), f"{folder}/{name} shows a SHA-256"
         commands = [body for _, body in blocks(pages[f"{folder}/README.md"]) if "SHA-256 of the installer" in body]
         # Before the installation in step 2, and for the copy in step 8, which check_folder tries.
         assert len(commands) == 2 and "--check" not in commands[0] and "--check" in commands[1], commands
@@ -281,6 +318,29 @@ def check_losses(pages):
             assert f"(#{anchor(title)})" in text["Get your files back from " + provider.name] or title == "Restore without rrbackup", title
 
 
+# Where a guide may delete something, and what. Once, the yearly rehearsal removed the records of a Mac that also had its own backup.
+DELETIONS = {("README.md", "Rehearse a loss"): ["sudo rm -rf /Library/RRBackup /etc/paths.d/rrbackup"],
+             ("RECOVERY.md", "Remove rrbackup from a Mac"): ["sudo rm -rf /Library/RRBackup /etc/paths.d/rrbackup", "rm -rf ~/.rrbackup ~/Library/Caches/rrbackup"]}
+
+
+def check_deletions(pages):
+    for folder in b.PROVIDERS:
+        for name in ("README.md", "RECOVERY.md"):
+            for title, lines in sections(pages[f"{folder}/{name}"]).items():
+                text = "\n".join(lines)
+                # Inside the blocks for a restore without rrbackup, it only removes what the same block has just made.
+                found = [line.strip() for _, body in blocks(text) for line in body.splitlines() if re.search(r"\brm(dir)?\b", line) and "$DEST" not in line]
+                assert found == DELETIONS.get((name, title), []), f"{folder}/{name}, {title} deletes something: {found}"
+                assert not re.search(r"[Ee]mpty (it|the Trash)|and empty", text), f"{folder}/{name}, {title} empties the Trash, which can hold something else"
+                if "(RECOVERY.md#remove-rrbackup-from-a-mac)" in text or "(#remove-rrbackup-from-a-mac)" in text:
+                    assert "keep the records" in text, f"{folder}/{name}, {title} removes the records as well"
+        # A rehearsal never touches what that Mac already has. So it begins with an account of its own, and ends with deleting only that.
+        text = "\n".join(sections(pages[f"{folder}/README.md"])["Rehearse a loss"])
+        order = ["**Administrator**, and name it `Rehearsal`", "Log out and log in with it", "echo yes || echo no", "Install rrbackup", "Verified recovery", "**Don't type `ADOPT`,**",
+                 "Only if you wrote down `no`, remove the program", "Log out and log in with the account that was there before", "next to `Rehearsal`", "**delete no other account.**"]
+        assert [text.index(words) for words in order] == sorted(text.index(words) for words in order), f"{folder}: the rehearsal is in another order"
+
+
 def check_tests():
     """A test that nobody runs finds nothing. So the workflow or another test uses every test file, and every function in it is used."""
     folder = Path(__file__).resolve().parent
@@ -316,6 +376,8 @@ def main():
     compare_guides()
     check_losses(pages)
     check_installer_step(pages)
+    check_builds()
+    check_deletions(pages)
     print("PASS documentation: links, commands, messages, SHA-256 values, server identities and both guides")
 
 

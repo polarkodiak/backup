@@ -2,15 +2,19 @@
 
 Go's own scanner reads them from the two programs and asks Go's list of weaknesses. Each one that it finds has to be here, with
 the reason why it doesn't matter for this backup. So a new one stops every new version until somebody has looked at it, and one
-that is gone has to be deleted here."""
+that is gone has to be deleted here.
+
+restic's own program doesn't say which version it is in a way that the scanner understands. So both are also looked up by name."""
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+import urllib.request
 
 SCANNER = "golang.org/x/vuln/cmd/govulncheck@v1.11.0"
 TOOLS = Path(os.environ.get("RRBACKUP_TOOLS", "/Library/RRBackup/tools"))
@@ -55,7 +59,27 @@ def objects(text):
         yield item
 
 
+def known(name, version):
+    """What the public list of weaknesses says about this version of restic or rclone itself."""
+    question = dict(package=dict(name=f"github.com/{name}/{name}", ecosystem="Go"), version=version)
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(urllib.request.Request("https://api.osv.dev/v1/query", json.dumps(question).encode()), timeout=60) as answer:
+                return {item["id"] for item in json.loads(answer.read()).get("vulns", [])}
+        except OSError as error:
+            problem = error
+            time.sleep(10 * attempt)
+    raise AssertionError(f"The list of weaknesses doesn't answer: {problem}")
+
+
 def main():
+    installer = (Path(__file__).resolve().parents[1] / "install.sh").read_text()
+    assert known("rclone", "1.70.0"), "The list says nothing about an old rclone that had weaknesses. So it can't be asked like this"
+    for name in EXPECTED:
+        version, = re.findall(rf"(?m)^{name.upper()}=([0-9.]+)$", installer)
+        found = known(name, version)
+        assert not found, f"{name} {version} itself has known weaknesses: {sorted(found)}. https://osv.dev/list?q={name}"
+        print(f"PASS {name} {version} itself has no known weakness")
     with tempfile.TemporaryDirectory() as work:
         folders = dict(GOBIN=work, GOPATH=work + "/go", GOCACHE=work + "/cache", GOFLAGS="-modcacherw", GOTOOLCHAIN="auto")
         patiently([go(), "install", SCANNER], env=dict(os.environ, **folders))

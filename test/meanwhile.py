@@ -22,8 +22,15 @@ import model
 from model import b
 from refusals import case
 
-OPENED = []  # What the program opened, in order, as long as a list is in here.
-sys.addaudithook(lambda event, args: event == "open" and OPENED and isinstance(args[0], (str, bytes)) and OPENED[0](os.fsdecode(args[0])))
+OPENED = []  # Gets what the program opens and which folders it lists, in order, as long as something is in here.
+
+
+def heard(event, args):
+    if OPENED and event in ("open", "os.listdir", "os.scandir") and isinstance(args[0], (str, bytes, os.PathLike)):
+        OPENED[0](os.fsdecode(args[0]) if event == "open" else f"look into {os.fsdecode(args[0])};")
+
+
+sys.addaudithook(heard)
 
 
 class Steps:
@@ -140,6 +147,16 @@ def replace_folder(folder):
     return act
 
 
+def occupy(folder, name, text="mine", kind="file"):
+    """Something else is there first. If restic then wants to write there, it leaves its own out."""
+    def act(w):
+        path = folder(w) / name
+        path.parent.mkdir(exist_ok=True)
+        if not os.path.lexists(path):
+            path.symlink_to(text) if kind == "link" else path.mkdir() if kind == "folder" else path.write_text(text)
+    return act
+
+
 def drive_fact(name, **facts):
     return lambda w: w.drives.known[name].listed.update(facts)
 
@@ -243,6 +260,21 @@ def adopted(w, output):
     return w.facts - w.new.facts(w.online.repository) and "what the other inventory knew is lost"
 
 
+def restored(w, output):
+    """The folder holds what the newest backup holds, and nothing else but Finder's own files."""
+    place = output.split("Your files are in ")[1].splitlines()[0]
+    files = {path[len(str(w.source)) + 1:]: item for path, item in w.online.rows[w.online.ever[-1]]["files"].items()}
+    return {name: item for name, item in model.tree(place, managed=False).items() if not name.endswith(".DS_Store")} != files and "the folder holds something else" \
+        or drive_right(w, "Spare")
+
+
+def restored_part(w, output):
+    place = output.split("Your files are in ")[1].splitlines()[0]
+    found = {(name, item) for name, item in model.tree(place, managed=False).items() if not name.endswith(".DS_Store")}
+    return found != {("Trips", ("dir", "")), ("Trips/one.txt", ("file", "one", (w.source / "Trips/one.txt").stat().st_mtime_ns))} \
+        and "the folder holds something else" or drive_right(w, "Spare")
+
+
 def ready(w):
     (w.source / "zz").mkdir()
     (w.source / "zz/moved.txt").write_text("moved")
@@ -272,6 +304,9 @@ HERE, THERE = source, copy
 FILES = {f"{name} {act.__name__}{kind}": act(folder, *([kind[1:]] if kind else [])) for name, folder in (("source", HERE), ("copy", THERE))
          for act, kind in ((change_file, ""), (change_in_secret, ""), (change_back, ""), (add_file, ""), (delete_file, ""), (move_file, ""),
                            (turn_into, " link"), (turn_into, " pipe"), (turn_into, " folder"), (replace_folder, ""))}
+TAKEN = {f"copy taken {name} {kind}": occupy(THERE, name, text, kind) for name, text, kind in (
+    ("two.txt", "TWO", "file"), ("two.txt", "Trips/one.txt", "link"), ("two.txt", "", "folder"), ("Trips/one.txt", "", "file"), ("Trips/.DS_Store", "Finder", "file"),
+    ("Trips/.DS_Store", "", "folder"), ("more", "", "folder"))}
 DRIVES = {f"{name} {kind}": act for name in ("Photos", "Spare", "Records") for kind, act in (
     ("swapped", lambda w, name=name: w.drives.known[name].__setattr__("uuid", "another")), ("being decrypted", drive_fact(name, CryptoMigrationOn=True)),
     ("not encrypted", drive_fact(name, Encryption=False, FileVault=False)))}
@@ -289,16 +324,25 @@ def restores(w):
 # Each command: how to get ready for it, the answers, its promise, whether that is true, and what can change. With each group of
 # changes is the first look at what they concern, and the last one that is needed for the promise. A change in between must be
 # noticed. Before the first look a change is harmless, and after the last one it happens after the command.
-DATA = ("Volumes/Photos", "Volumes/Spare")
+#
+# A look at a whole drive takes a while. What changes after the last one has begun is newer than the promise, which names that
+# moment. That one starts when the program lists the first folder for the last time.
+DATA, LOOK = ("Volumes/Photos", "Volumes/Spare"), ("Volumes/Photos;",)
+SECRET = "copy change_in_secret"
+# restic itself reads each file again, when it has written them all. Only then does anyone see a change that keeps size and date.
+# After that, the program looks at each item, and then it lists every folder once.
+INTO_COPY = ((dict({name: act for name, act in only("copy", FILES).items() if name != SECRET}, **TAKEN), (), ("end of restic ls --json --no-lock --recursive",)),
+             ({SECRET: FILES[SECRET]}, (), ("restic restore",)), (only("Spare", DRIVES), ("info Spare",), ("containers",)))
 COMMANDS = {
     "backup": (ready, dict(replaced=""), "BACKUP COMPLETE", backed_up, (
-        # What changes on the drive after restic has listed what it stored is newer than the backup.
-        (only("source", FILES), (), ("restic ls",)), (only("Photos", DRIVES), (), ("end of restic backup --json --host rrbackup --one-file-system --tag drive",)),
+        (only("source", FILES), (), LOOK), (only("Photos", DRIVES), (), ("end of restic backup --json --host rrbackup --one-file-system --tag drive",)),
         (ONLINE, (), ("end of restic check",)), (dict(older_records=older_records), (), ("end of restic check",)))),
     "check": (lambda w: None, {}, "FULL CHECK COMPLETE", checked, ((ONLINE, (), ("end of restic check",)), (dict(add_pack=add_pack), ("restic list packs",), ("end of restic check",)))),
-    "compare": (ready_to_compare, dict(one="Photos", two=copy), "SAME. ", the_same, ((FILES, (".txt",), DATA),)),
+    "compare": (ready_to_compare, dict(one="Photos", two=copy), "SAME. ", the_same, ((FILES, (".txt",), LOOK),)),
+    "restore": (lambda w: None, dict(newest=""), "RESTORE COMPLETE", restored, INTO_COPY),
+    "restore a part": (lambda w: None, dict(newest="", path="/Trips/one.txt"), "SELECTED FILES RESTORED", restored_part, INTO_COPY),
     "compare --offline": (ready_to_compare, dict(one="Photos", two=copy), "OFFLINE COPY VERIFIED", verified, (
-        (FILES, (".txt",), DATA), (dict(same_device=same_device, **only(("Photos", "Spare"), DRIVES)), ("info",), DATA))),
+        (FILES, (".txt",), LOOK), (dict(same_device=same_device, **only(("Photos", "Spare"), DRIVES)), ("info",), DATA))),
     "records": (lambda w: None, dict(just_saved=None), "INVENTORY SAVED", saved, (
         (dict(only("Records", DRIVES), same_device=same_device), ("info",), ("Volumes/Records/Inventory",)),
         (dict(older_records=older_records, unplug=unplug), (), ("Volumes/Records/Inventory",)))),
@@ -320,7 +364,7 @@ def attempt(command, name=None, at=None, **options):
         prepare(w)
         w.before, w.there = list(w.online.ever), w.online.there()
         w.uuids = {drive: known.uuid for drive, known in w.drives.known.items()}
-        answers = answers(w) if callable(answers) else {key: str(reply(w)) if callable(reply) else reply or w.mac.values[-1] for key, reply in answers.items()}
+        answers = answers(w) if callable(answers) else {key: str(reply(w)) if callable(reply) else w.mac.values[-1] if reply is None else reply for key, reply in answers.items()}
         mac = answers.pop("mac", w.mac)
         act = {key: act for changes, _, _ in groups for key, act in changes.items()}.get(name)
         done = []
@@ -330,11 +374,11 @@ def attempt(command, name=None, at=None, **options):
             try:
                 act(w)
                 w.changed_back |= "change_back" in name
-            except OSError:
+            except (OSError, StopIteration):
                 done.append("impossible")  # What it would change isn't there any more, or not there yet.
         steps = Steps(at, change, **options)
         with steps.watch(w):
-            output, status, _ = w.command(mac, command, **dict(dict(value=w.mac.values[-1], anyway="ANYWAY"), **answers))
+            output, status, _ = w.command(mac, command.partition(" a part")[0], **dict(dict(value=w.mac.values[-1], anyway="ANYWAY"), **answers))
         said = promise in output
         if said and not status and len(done) < 2:
             reason = untrue(w, output)

@@ -1,12 +1,12 @@
-"""Check the installed program on a disposable Mac: protection, drives, passwords and updates."""
+"""Check the installed program on a disposable Mac: protection, drives and passwords."""
 import contextlib
-import hashlib
 import io
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import docs
-from fixture import APPLE_CONNECTIONS, Drives, Terminal, b
+from fixture import APPLE_CONNECTIONS, NO_FORK, Drives, Terminal, b, companion
 from scenarios import MacVolumes, attribute
 
 if sys.platform != "darwin" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
@@ -42,7 +42,7 @@ def shell(command, **options):
 def installed():
     assert b.TOOLS == PLACE / "tools", b.TOOLS
     b.check_tools()
-    b.check_versions(b.base_environment())
+    b.check_builds()
     assert shell("command -v rrbackup").strip() == str(PLACE / "rrbackup")
     assert "rescue" in shell("rrbackup --help")
     # The programs of macOS that the guides use directly.
@@ -162,7 +162,9 @@ def drives():
                     found = b.find_volume(unicodedata.normalize(typed, name))
                     assert b.inspect_volume(found) == b.inspect_volume(made), (form, typed, found)
             refuses("No drive named", b.find_volume, "caf\u00e9 nfc")
-            assert b.filevault_on() in (True, False)
+            said = subprocess.run(["fdesetup", "status"], capture_output=True, text=True)
+            print("FileVault on this Mac:", said)
+            assert said.returncode == 0 and re.fullmatch(r"FileVault is O(n|ff)\.\n", said.stdout) and b.filevault_on() == (said.stdout == "FileVault is On.\n"), said
         finally:
             volumes.close()
     print("PASS encrypted drives and 270-bit drive passwords")
@@ -236,8 +238,20 @@ def foreign_drive():
             assert (old / "Trips/._caf\u00e9.txt").exists(), list((old / "Trips").iterdir())
             shutil.copytree(old, new, ignore=shutil.ignore_patterns("._*", *b.SKIPPED))
             attribute(new / "Trips/caf\u00e9.txt", "blue")
-            for place in (old, new):
-                subprocess.run(["xattr", "-wx", "com.apple.ResourceFork", "00" * 300, str(place / "Trips/caf\u00e9.txt")], check=True)
+            # What macOS really writes there. The other tests imitate it.
+            seen, tagged = {}, old / "Trips/caf\u00e9.txt"
+            for name, value in ((None, None), ("com.apple.FinderInfo", "4a504547676f676c" + "00" * 24), ("com.apple.metadata:_kMDItemUserTags", "ff" * 90), ("empty", ""),
+                                ("com.apple.ResourceFork", "00" * 300)):
+                for place in (old, new) if name else ():
+                    subprocess.run(["xattr", "-wx", name, value, str(place / "Trips/caf\u00e9.txt")], check=True)
+                body = tagged.with_name("._" + tagged.name).read_bytes()
+                parts = {kind: body[start:start + length] for kind, start, length in
+                         (struct.unpack(">III", body[26 + 12 * number:38 + 12 * number]) for number in range(struct.unpack(">H", body[24:26])[0]))}
+                print(f"A companion file after setting {name}: {len(body)} bytes,", {kind: (len(part), part[:32].hex()) for kind, part in parts.items()}, "attributes:",
+                      {key: len(value) for key, value in b.attributes(tagged).items()})
+                seen[name] = parts, b.companion(tagged.with_name("._" + tagged.name), tagged)
+            assert all(fine for _, fine in seen.values()), seen
+            assert seen[None][0].get(2, NO_FORK) == NO_FORK, seen[None][0][2]
 
             def compare(status, text):
                 terminal = Terminal([str(PLACE / "rrbackup"), "compare"], env)
@@ -254,6 +268,10 @@ def foreign_drive():
             assert "/Trips/._note" in compare(3, "missing in the copy: ")
             (old / "Trips/._note").unlink()
             compare(0, "SAME. All 2 files")
+            # It has macOS's form, but holds more than macOS shows.
+            (old / "Trips/._note").write_bytes(companion(more=b"secret"))
+            assert "/Trips/._note" in compare(3, "missing in the copy: ")
+            (old / "Trips/._note").unlink()
             attribute(new / "Trips/caf\u00e9.txt", "red")
             compare(3, "different tags or attributes: ")
         finally:
@@ -318,69 +336,54 @@ def offline_copy():
     print("PASS offline copies on different devices")
 
 
-def updates():
-    """Start from old versions and run the update commands. The guide must print exactly these."""
-    commands = [f"sudo {PLACE}/tools/restic self-update", f"sudo {PLACE}/tools/rclone selfupdate"]
-    for folder in b.PROVIDERS:
-        guide = (Path(__file__).resolve().parents[1] / folder / "README.md").read_text()
-        assert [line.strip() for line in guide.splitlines() if line.strip().startswith("sudo /Library")] == commands
-    with tempfile.TemporaryDirectory() as work:
-        shell("curl -fsSL https://github.com/restic/restic/releases/download/v0.19.0/restic_0.19.0_darwin_arm64.bz2"
-              " | bunzip2 > restic && curl -fsSLO https://downloads.rclone.org/v1.70.0/rclone-v1.70.0-osx-arm64.zip"
-              " && unzip -q -j rclone-v1.70.0-osx-arm64.zip rclone-v1.70.0-osx-arm64/rclone"
-              " && echo 'f6c965a0f7f59464614130d79246479d48e2aa6780c34d27df6e48c8ee0308bd  restic' | shasum -a 256 -c"
-              " && echo '9e4b332e90ab9e3820d40840ada2758f54830b9b7dd0b8204c29cc497d4e97f0  rclone' | shasum -a 256 -c"
-              f" && sudo install -o root -g wheel -m 755 restic rclone {PLACE}/tools/", cwd=work)
-    refuses("too old", b.check_versions, b.base_environment())
-    for command in commands:
-        # The token only avoids GitHub's limit on anonymous requests from shared machines.
-        # restic can use one since version 0.19.
-        shell(command.replace("sudo ", "sudo --preserve-env=GITHUB_ACCESS_TOKEN "))
-    b.check_tools()
-    b.check_versions(b.base_environment())
-    print("PASS updates of restic and rclone")
-
-
 def install_again():
-    """Installing again keeps newer tools, unless someone could have changed them or the person wants them replaced."""
+    """Whatever is there, installing again brings back exactly the programs that belong together. Until then nothing uses others."""
     root = Path(__file__).resolve().parents[1]
 
     def install(*options):
         done = subprocess.run(["sh", str(root / "install.sh"), *options], capture_output=True, text=True)
         assert done.returncode == 0, done
         return done.stdout
-    assert "FOLDER COMPLETE" in install("--check")
-    listed = dict(re.findall(r"(?m)^SUM_(RESTIC|RCLONE)=(\w+)$", (root / "install.sh").read_text()))
 
-    def ours(name):
-        return hashlib.sha256((PLACE / "tools" / name).read_bytes()).hexdigest() == listed[name.upper()]
-    install("--replace")
-    assert ours("restic") and ours("rclone")
-    newer = {"restic": "restic 99.0.1 compiled with go1.99 on darwin/arm64", "rclone": "rclone v99.10.0"}
-    with tempfile.TemporaryDirectory() as folder:
-        def put(name, version):
-            (Path(folder) / name).write_text(f"#!/bin/sh\necho '{version}'\n")
-            shell(f"sudo install -o root -g wheel -m 755 {name} {PLACE}/tools/", cwd=folder)
-        for name, other in (("restic", "rclone"), ("rclone", "restic")):
-            path = PLACE / "tools" / name
-            put(name, newer[name])
-            assert f"Keeping {name} 99." in install() and not ours(name) and ours(other), name
-            for change in (f"chmod g+w {path}", f"chmod o+w {path}", f"chown $USER {path}", f"chmod g+w {PLACE}/tools",
-                           f"chmod +a 'everyone allow write' {path}", f"chmod +a 'everyone allow add_file' {PLACE}/tools"):
-                put(name, newer[name])
-                shell("sudo " + change)
-                assert "Keeping" not in install() and ours(name), change
-                b.check_tools()
-            for version in (f"{name} 0.1.0", f"{name} 99.0.1-beta.2", "something else", ""):
-                put(name, version)
-                assert "Keeping" not in install() and ours(name), version
-            put(name, newer[name])
-            assert "Keeping" not in install("--replace") and ours(name)
+    def right():
+        b.check_tools()
+        b.check_builds()
+        assert (PLACE / "rrbackup").read_bytes() == (root / "backup.py").read_bytes()
+        assert {path.name for path in PLACE.iterdir()} == {"tools", "rrbackup"} and {path.name for path in (PLACE / "tools").iterdir()} == {"restic", "rclone"}
+    assert "FOLDER COMPLETE" in install("--check")
+    right()
+    with tempfile.TemporaryDirectory() as work:
+        # Real programs of their publishers, but not the ones that belong to this version.
+        shell("curl -fsSL https://github.com/restic/restic/releases/download/v0.19.0/restic_0.19.0_darwin_arm64.bz2"
+              " | bunzip2 > restic && curl -fsSLO https://downloads.rclone.org/v1.70.0/rclone-v1.70.0-osx-arm64.zip"
+              " && unzip -q -j rclone-v1.70.0-osx-arm64.zip rclone-v1.70.0-osx-arm64/rclone"
+              " && echo 'f6c965a0f7f59464614130d79246479d48e2aa6780c34d27df6e48c8ee0308bd  restic' | shasum -a 256 -c"
+              " && echo '9e4b332e90ab9e3820d40840ada2758f54830b9b7dd0b8204c29cc497d4e97f0  rclone' | shasum -a 256 -c", cwd=work)
+        (Path(work) / "new").write_text("#!/bin/sh\necho 'restic 99.0.1 compiled with go1.99 on darwin/arm64'\n")
+        for name, others in (("restic", ("restic", "new")), ("rclone", ("rclone",))):
+            for other in others:
+                shell(f"sudo install -o root -g wheel -m 755 {other} {PLACE}/tools/{name}", cwd=work)
+                refuses(f"{name} is not the one that belongs to this version of rrbackup. Run install.sh again", b.check_builds)
+                assert "INSTALLED" in install()
+                right()
+    # What an installation leaves behind when it is cut off, and what someone could have changed.
+    for change in (f"mkdir -p {PLACE}/.stage.old/x", f"rm {PLACE}/tools/restic", f"rm {PLACE}/rrbackup", f"rm -r {PLACE}/tools", f"chmod g+w {PLACE}/tools/rclone",
+                   f"chown $USER {PLACE}/tools/restic", f"chmod +a 'everyone allow add_file' {PLACE}/tools", f"chmod +a 'everyone allow write' {PLACE}/tools/rclone"):
+        shell("sudo " + change)
+        assert "INSTALLED" in install(), change
+        right()
+    # A folder in the way isn't replaced, and then nothing is called installed.
+    shell(f"sudo rm {PLACE}/tools/restic && sudo mkdir {PLACE}/tools/restic")
+    done = subprocess.run(["sh", str(root / "install.sh")], capture_output=True, text=True)
+    assert done.returncode and "INSTALLED" not in done.stdout, done
+    shell(f"sudo rm -r {PLACE}/tools/restic")
+    install()
+    right()
     print("PASS installing again")
 
 
 failed = []
-for test in (installed, own_programs, tags, ordinary_use, drives, answers, foreign_drive, offline_copy, updates, install_again):
+for test in (installed, own_programs, tags, ordinary_use, drives, answers, foreign_drive, offline_copy, install_again):
     try:
         test()
     except Exception:

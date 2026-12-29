@@ -4,6 +4,9 @@ on:
     branches: [main, "claude/**"]
   pull_request:
   workflow_dispatch:
+  # Once a week, because a new weakness in restic or rclone, or a change at GitHub or Apple, doesn't need a change here.
+  schedule:
+    - cron: "23 8 * * 1"
 permissions:
   contents: read
 concurrency:
@@ -44,12 +47,11 @@ jobs:
         if: ${{ !cancelled() }}
         working-directory: ${{ runner.temp }}/copy
         run: /usr/bin/python3 test/advisories.py
-      - name: Test the installed program, drives and updates
+      - name: Test the installed program, drives and the installer
         if: ${{ !cancelled() }}
         working-directory: ${{ runner.temp }}/copy
         env:
           RRBACKUP: /Library/RRBackup/rrbackup
-          GITHUB_ACCESS_TOKEN: ${{ github.token }}
         run: /usr/bin/python3 test/mac.py
       - name: Play random stories, with changes at every moment and wrong answers
         if: ${{ !cancelled() }}
@@ -64,5 +66,5 @@ jobs:
         env:
           RRBACKUP: /Library/RRBackup/rrbackup
         run: |
-          sh install.sh --replace
+          sh install.sh
           /usr/bin/python3 test/scenarios.py

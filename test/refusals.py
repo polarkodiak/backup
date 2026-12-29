@@ -9,9 +9,11 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 import unicodedata
 from unittest.mock import Mock, patch
@@ -122,7 +124,16 @@ def setup():
         w.stops("start", "STOP", unchanged=False)
         w.online.starts = b"RCLONE\0\0"
         w.meanwhile["restore"] = lambda: [path.write_bytes(b"other") for path in w.mac.root.rglob("Unfinished-*/*") if path.is_file()]
-        w.stops("start", "STOP", unchanged=False)
+        w.stops("start", "NOT EVERYTHING IS AS IN THE BACKUP", unchanged=False)
+
+        def other_contents():
+            """Nothing but the contents shows this change. So setup compares them itself, because it knows what they have to be."""
+            for path in [path for path in w.mac.root.rglob("Unfinished-*/*") if path.is_file()]:
+                old = path.stat()
+                path.write_bytes(bytes(old.st_size))
+                os.utime(path, ns=(old.st_atime_ns, old.st_mtime_ns))
+        w.meanwhile["restore"] = other_contents
+        w.stops("start", "The restored test file differs", unchanged=False)
         w.meanwhile["backup"] = lambda: w.online.damaged.add("x")
         w.stops("start", "STOP", unchanged=False)
         w.online.damaged.clear()
@@ -216,6 +227,37 @@ def records():
         name.rename(w.base / "elsewhere")
         name.symlink_to(w.base / "elsewhere")
         w.stops("records", "The copy is not right", just_saved=value)
+        name.unlink()
+        # Without the drive that is backed up, nothing shows that the stick is another device. That is said, not passed over.
+        sure, unsure = "It is on another device than your files", "INVENTORY SAVED, BUT NOT COMPARED WITH YOUR DRIVE"
+
+        def saved(*there, lacks=()):
+            output, status, _ = w.command(w.mac, "records", just_saved=value)
+            assert not status and all(text in output for text in there) and not any(text in output for text in lacks), output
+        saved("INVENTORY SAVED as ", sure, lacks=("NOT COMPARED",))
+        photos = w.drives.known["Photos"]
+        uuid, listed = photos.uuid, w.drives.containers
+        photos.uuid = "another drive with the same name"
+        saved(unsure, "Photos isn't connected", lacks=(sure,))
+        photos.uuid = uuid
+        w.source.rename(w.volumes.parent / "away")
+        del w.drives.known["Photos"]
+        saved(unsure, lacks=(sure,))
+        (w.volumes.parent / "away").rename(w.source)
+        # It is connected, by this name or another one, but not in the list of macOS that says on which device it is.
+        for name in ("Photos", "Renamed"):
+            w.drives.known[name] = photos
+            if name != "Photos":
+                w.source.rename(w.volumes / name)
+            with patch.object(w.drives, "containers", lambda: [box for box in listed() if photos.volume not in str(box)]):
+                w.stops("records", "doesn't say which device holds this drive", just_saved=value, unchanged=False)
+            del w.drives.known[name]
+        (w.volumes / "Renamed").rename(w.source)
+        # A folder that another computer shares is no drive, so macOS knows nothing about it.
+        (w.volumes / "Shared").mkdir()
+        saved(unsure, lacks=(sure,))
+        w.drives.known["Photos"] = photos
+        saved("INVENTORY SAVED as ", sure)
 
 
 def backing_up():
@@ -324,8 +366,23 @@ def backing_up():
         for text in ("check", "backup"):
             output = w.command(w.mac, text, value=w.mac.values[-1])[0]
             assert f"NOTE: these older records can't be read, so they can't show whether a backup is missing:\n  {aside}/state.json\n" in output, output
-    with case() as w, patch.object(w, "listing", lambda args: (0, b"{\n", b"")):
-        w.stops("backup", "Could not compare the new backup with the drive", unchanged=False)
+    # One look takes a while. Something can change right after it was looked at, or move to a folder that was.
+    for change in (lambda w: (w.source / "two.txt").write_text("2"), lambda w: (w.source / "two.txt").rename(w.source / "Trips/2"), lambda w: (w.source / "Trips/new").write_text("x")):
+        with case() as w:
+            look, looks = b.Box.different, []
+
+            def different(*args):
+                looks.append(look(*args))
+                if len(looks) == 1:
+                    change(w)
+                return dict(looks[-1])
+            with patch.object(b.Box, "different", different):
+                output, status, _ = w.command(w.mac, "backup", value=w.mac.values[-1])
+            assert status == 3 and "INCOMPLETE. " in output and "changed while the backup ran" in output and "BACKUP COMPLETE" not in output, output
+            assert len(looks) == 2 and not looks[0], looks
+    for answer in (b"{\n", b"5\n", b'{"message_type": "node"}\n', b'{"message_type": "node", "path": "%s/a", "type": "file"}\n'):
+        with case() as w, patch.object(w, "listing", lambda *args: (0, answer % os.fsencode(w.source) if b"%s" in answer else answer, b"")):
+            w.stops("backup", "doesn't understand", unchanged=False)
     with case() as w:  # Even the note itself must be stored without errors.
         real, calls = w.store, []
 
@@ -489,7 +546,7 @@ def restoring():
         with patch.object(b.shutil, "disk_usage", lambda place: SimpleNamespace(free=1)):
             w.stops("restore", "Not enough space")
             assert not w.command(w.mac, "restore", path="/two.txt", newest="")[1], "one small file needs no space for everything"
-        w.meanwhile["restore"] = lambda: w.swap("Spare")
+        w.meanwhile["ls"] = lambda: w.swap("Spare")
         w.stops("restore", "The drive to restore to changed", unchanged=False)
         assert [path.name[:11] for path in w.spare.iterdir()].count("Unfinished-") == 1
         real, answers = b.inspect_volume, iter(["one", "another"])
@@ -498,9 +555,23 @@ def restoring():
         w.online.damaged.add("x")
         w.stops("restore", "did not finish cleanly", unchanged=False)
         w.online.damaged.clear()
-        with patch.object(w, "bring_back", lambda args: (0, b"", b"")):
-            for path in ("", "/two.txt"):
-                w.stops("restore", "Nothing was restored", path=path, unchanged=False)
+        # restic ends without an error, but its report is missing, comes twice, isn't a report, or tells of something left out.
+        report = b'{"message_type": "summary", "files_restored": 2}'
+        for answer in (b"", report * 0 + b"\n", report + b"\n" + report, report[:-1] + b', "files_skipped": 1}',
+                       report + b'\n{"message_type": "verbose_status", "action": "unchanged", "item": "/two.txt"}'):
+            with patch.object(w, "bring_back", lambda args: (0, answer, b"")):
+                w.stops("restore", "doesn't understand" if answer == b"\n" else "did not finish cleanly", newest="", unchanged=False)
+        for answer in (b"x", b"5", b"[]", b"{}", b'{"message_type": "verbose_status", "action": "unchanged"}', b'{"message_type": "verbose_status"}', b'{"message_type": "status", "percent_done": "x"}'):
+            with patch.object(w, "bring_back", lambda args: (0, answer + b"\n" + report, b"")):
+                w.stops("restore", "doesn't understand", newest="", unchanged=False)
+        # The report says that all is well, but the folder says otherwise.
+        for path, missing in (("", {"/Trips", "/Trips/one.txt", "/two.txt"}), ("/two.txt", {"/two.txt"}), ("/Trips", {"/Trips", "/Trips/one.txt"})):
+            with patch.object(w, "bring_back", lambda args: (0, report, b"")):
+                output = w.stops("restore", f"{len(missing)} item(s)", "NOT EVERYTHING IS AS IN THE BACKUP", path=path, newest="", unchanged=False)
+            assert {line.split("\t")[0] for line in (w.mac.root / "not-restored.txt").read_text().splitlines()} == missing and output.count(": is missing") == len(missing), output
+        with patch.object(w, "bring_back", lambda args: (0, report, b"")), patch.object(w, "listing", lambda *args: (0, b"", b"")):
+            w.stops("restore", "Nothing was restored", newest="", unchanged=False)
+        in_the_way(w)
         for paths in (["/a", "/b"], ["relative"]):
             row = w.online.rows[w.online.ever[-1]]
             kept, row["paths"] = row["paths"], paths
@@ -516,6 +587,72 @@ def restoring():
     with case(backups=0) as w:
         for text in ("list", "restore"):
             w.stops(text, "no backups of a drive here yet")
+
+
+def in_the_way(w):
+    """Something else gets into the folder while restic fills it, or changes something there afterwards. restic leaves out what
+    belongs in its place, and ends without an error."""
+    (w.source / "empty").touch()
+    (w.source / "link").symlink_to("two.txt")
+    (w.source / "Trips/inside").mkdir()
+    (w.source / "Trips/inside/deep.txt").write_text("deep")
+    (w.source / "Trips/.DS_Store").write_text("how Finder shows it")
+    (w.source / "out").symlink_to("../elsewhere")
+    (w.source / "Trips/up").symlink_to("../two.txt")
+    (w.source / "Trips/original").symlink_to(w.source / "two.txt")
+    w.command(w.mac, "backup", value=w.mac.values[-1])
+    real, target = w.bring_back, lambda: max(w.spare.glob("Unfinished-*"), key=lambda path: path.stat().st_mtime_ns)
+
+    def put(name, text="mine", kind="file"):
+        def act():
+            path = target() / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if os.path.lexists(path):
+                shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink()
+            path.mkdir() if kind == "folder" else path.symlink_to(text) if kind == "link" else path.write_text(text)
+        return act
+    out = "was left out, because something else was in its place"
+    changed, extra, other = "has another size or date than in the backup", "is not from the backup", "is another kind of item than in the backup"
+    for before, act, path, wrong in (
+            (True, put("two.txt"), "", {"/two.txt": out}), (True, put("two.txt", "two"), "/two.txt", {"/two.txt": out}), (True, put("empty", ""), "", {"/empty": out}),
+            (True, put("link", "two.txt", "link"), "", {"/link": out}), (True, put("Trips/inside/deep.txt", "DEEP"), "/Trips", {"/Trips/inside/deep.txt": out}),
+            (True, put("new"), "", {"/new": extra}), (True, put("Trips/new", kind="folder"), "/Trips/one.txt", {"/Trips/new": extra}),
+            (False, put("two.txt", "TWO"), "", {"/two.txt": changed}), (False, put("two.txt", "longer"), "/two.txt", {"/two.txt": changed}),
+            (False, put("empty", "x"), "", {"/empty": changed}), (False, put("link", "two.txt"), "", {"/link": other}), (False, put("two.txt", "x", "link"), "", {"/two.txt": other}),
+            (False, put("empty", kind="folder"), "", {"/empty": other}), (False, put("Trips/inside"), "", {"/Trips/inside": other, "/Trips/inside/deep.txt": "is missing"}),
+            (False, lambda: (target() / "two.txt").unlink(), "", {"/two.txt": "is missing"}), (False, put("Trips/.DS_Store", "x", "link"), "", {"/Trips/.DS_Store": other}),
+            (False, lambda: (target() / "Trips/one.txt").rename(target() / "one.txt"), "", {"/Trips/one.txt": "is missing", "/one.txt": extra})):
+        def bring_back(args):
+            if before:
+                act()
+            answer = real(args)
+            return answer if before else [answer, act()][0]
+        with patch.object(w, "bring_back", bring_back):
+            output = w.stops("restore", "NOT EVERYTHING IS AS IN THE BACKUP", path=path, newest="", unchanged=False)
+        listed = dict(line.split("\t") for line in (w.mac.root / "not-restored.txt").read_text().splitlines())
+        assert {name: reason for name, reason in listed.items() if name != "/two.txt" or "/two.txt" in wrong} == wrong, (listed, wrong)
+        assert not re.search("RESTORE COMPLETE|FILES RESTORED|COPIES KEPT|Your files are in", output) and all(f"  {name}: {reason}\n" in output for name, reason in wrong.items()), output
+        assert target().is_dir() and target().stat().st_ino not in {item["inode"] for item in json.loads((w.mac.root / "restored.json").read_text() if (w.mac.root / "restored.json").exists() else "[]")}
+        shutil.rmtree(target())
+    # Finder may write its own file into any folder that someone opens, and take it away again. That hurts nobody.
+    for before, act in ((True, put(".DS_Store")), (True, put("Trips/.DS_Store")), (False, put("Trips/.DS_Store")), (False, put("Trips/inside/.DS_Store")),
+                        (False, lambda: (target() / "Trips/.DS_Store").unlink())):
+        def bring_back(args):
+            if before:
+                act()
+            answer = real(args)
+            return answer if before else [answer, act()][0]
+        with patch.object(w, "bring_back", bring_back):
+            output, status, _ = w.command(w.mac, "restore", newest="")
+        # These links open the originals, so what someone sees there says nothing about the restored files.
+        assert not status and "RESTORE COMPLETE" in output and "WARNING: 2 link(s) in this folder lead out of it" in output, output
+        assert set((w.mac.root / "links.txt").read_text().splitlines()) == {"/out -> ../elsewhere", f"/Trips/original -> {w.source}/two.txt"}
+    assert "lead out of it" not in w.command(w.mac, "restore", path="/two.txt", newest="")[0]
+    with patch.object(w, "bring_back", lambda args: [real(args), (target() / "Trips").chmod(0)][0]):
+        if os.geteuid():
+            w.stops("restore", "NOT EVERYTHING IS AS IN THE BACKUP", "can't be read (Permission denied)", newest="", unchanged=False)
+            (target() / "Trips").chmod(0o700)
+    assert [w.command(w.mac, "restore", newest="")[1] for _ in range(2)] == [0, 0]
 
 
 def reconnected_again():
@@ -1039,6 +1176,14 @@ def drives():
              patch.object(b.Path, "iterdir", lambda self: iter([])), patch.object(b.os.path, "ismount", lambda place: mounted), \
              patch.object(b, "describe_volume", drives.info), patch.object(b, "apfs_containers", lambda: drives.containers() if entries is None else entries):
             return b.inspect_volume(path)
+    # FileVault counts as on only if macOS says just that, and says it without an error.
+    fine = "FileVault is On.\n"
+    for text, status, on in ((fine, 0, True), (fine + "FileVault master keychain appears to be installed.\n", 0, True), (fine, 1, False), ("", 0, False), ("FileVault is Off.\n", 0, False),
+                             (fine + "Encryption in progress: Percent completed = 12.3\n", 0, False), (fine + "Decryption in progress: Percent completed = 12.3\n", 0, False),
+                             ("FileVault is On, but needs to be restarted to finish.\n", 0, False), ("FileVault is Off, but will be enabled after the next restart.\n", 0, False),
+                             ("Error: FileVault is On.\n", 0, False), (fine + "x\n", 0, False)):
+        with patch.object(b.subprocess, "run", lambda command, **options: SimpleNamespace(returncode=status, stdout=text.encode())):
+            assert REAL["filevault_on"]() is on, (text, status)
     assert inspect() == "1"
     for change in (dict(link=True), dict(folder=False), dict(mounted=False)):
         refuses("No drive named", inspect, **change)
@@ -1082,12 +1227,20 @@ def connection():
                     refuses(words, REAL["check_tools"])
                 elif not words:
                     REAL["check_tools"]()
-    for answers, fine in ((("restic 0.20.0 compiled", "rclone v1.76.1"), True), (("restic 1.0.0", "rclone v1.100.0"), True),
-                          (("restic 0.19.9", "rclone v1.76.1"), False), (("restic 0.20.0", "rclone v1.76.0"), False),
-                          (("restic 0.20.0-dev", "rclone v1.76.1"), False), (("evil 9.9.9", "rclone v1.76.1"), False)):
-        texts = iter(answers)
-        with patch.object(b, "run", lambda *args: next(texts).encode() + b"\nmore"):
-            b.check_versions({}) if fine else refuses("too old", b.check_versions, {})
+    # Only the exact programs that belong to this version, whatever they say about themselves.
+    with tempfile.TemporaryDirectory() as folder:
+        good = dict(restic=b"r" * (9 << 20), rclone=b"c")
+        with patch.object(b, "TOOLS", Path(folder)), patch.object(b, "BUILDS", {name: b.digest(body) for name, body in good.items()}):
+            for name in (None, *good):
+                for body in (b"", b"c", good["restic"][:-1], good["restic"] + b"r", good["restic"][:-1] + b"x"):
+                    for other, right in good.items():
+                        (Path(folder) / other).write_bytes(body if other == name else right)
+                    if name and body != good[name]:
+                        refuses(f"{name} is not the one that belongs to this version", REAL["check_builds"])
+                    else:
+                        REAL["check_builds"]()
+    assert set(b.BUILDS) == {"restic", "rclone"} and all(map(b.valid_id, b.BUILDS.values()))
+    unread_answers()
     key = "AAAAC3NzaC1lZDI1NTE5AAAAIJ"
     import base64
     import hashlib
@@ -1096,7 +1249,7 @@ def connection():
                         (f"host ssh-rsa {key}==", "did not answer"), ("host ssh-ed25519 AAAA", "DANGER")):
         assert REAL["verified_key"](scan, pin) == f"ssh-ed25519 {key}==" if not words else refuses(words, REAL["verified_key"], scan, pin) is None
     # Nothing is asked, and nothing is sent, before the tools and the server are verified.
-    for broken in ("check_tools", "check_versions", "verified_key"):
+    for broken in ("check_tools", "check_builds", "verified_key"):
         with case() as w, patch.object(b, broken, Mock(side_effect=b.Stop("broken"))), \
              patch.object(b, "ask_password", Mock(side_effect=AssertionError("asked for a password"))):
             w.stops("backup", "broken")
@@ -1181,6 +1334,38 @@ def connection():
                 refuses(words, REAL["require_mac"])
 
 
+def unread_answers():
+    """If rrbackup can't go on with what restic writes, restic must not wait forever, and nothing may count as done."""
+    with tempfile.TemporaryDirectory() as folder:
+        place = Path(folder)
+        line, much = '{"message_type": "status"}', "while :; do printf '%s\\n' \"$0 a long line, so that the pipe is full soon\"; done"
+        with patch.object(b, "TOOLS", place), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            box = b.Box(HETZNER, dict(PATH="/usr/bin:/bin"), "x")
+
+            def refuse(item):
+                raise ValueError("odd")
+
+            def stop(item):
+                raise b.Stop("enough")
+            for script, act, words in ((much, lambda: box.visible("restore", take=refuse), "doesn't understand"), (much, lambda: box.restic("ls", take=stop), "enough"),
+                                       (f"echo '{line}'; exec 1>&-; {much} >&2", lambda: box.watched(["x"], refuse, take=str), "odd"),
+                                       (much, lambda: box.backup(place), "doesn't understand"), ("echo 5; exec sleep 60", lambda: box.backup(place), "doesn't understand")):
+                (place / "restic").write_text(f"#!/bin/sh\n{script}\n")
+                (place / "restic").chmod(0o700)
+                began = time.monotonic()
+                try:
+                    act()
+                except (b.Stop, ValueError) as problem:
+                    assert words in str(problem), problem
+                else:
+                    raise AssertionError(f"goes on after an answer that can't be read: {script}")
+                assert time.monotonic() - began < 20, "restic was left waiting"
+    # With --json, restic puts its own messages into JSON. rclone doesn't.
+    for text, said in (('{"message_type":"error","error":{"message":"denied"},"during":"restore","item":"/a"}\n', "denied\n"), ("plain\n", "plain\n"), ("5\n", "5\n"),
+                       ('{"message_type":"exit_error","code":1,"message":"Fatal"}\n', "Fatal\n"), ('{"message_type":"error"}\n', '{"message_type":"error"}\n'), ("[]\n", "[]\n")):
+        assert b.told(text.encode()) == said, text
+
+
 def passwords():
     good = b.new_password("Crypt")
     assert b.understood("Crypt", good.lower().replace("-", " ").replace("0", "o").replace("1", "l")) == good
@@ -1219,7 +1404,7 @@ def passwords():
         assert ("the clipboard is empty" in seen[1]) == (status == 0) == ("could not clear the clipboard" not in seen[1]), seen[1]
 
 
-REAL = {name: getattr(b, name) for name in ("check_tools", "verified_key", "require_mac")}
+REAL = {name: getattr(b, name) for name in ("check_tools", "check_builds", "verified_key", "require_mac", "filevault_on")}
 CASES = (setup, records, backing_up, disputed, checking, restoring, reconnected_again, another_mac, rescuing, ssh_keys, comparing, words, drives, connection, passwords)
 
 

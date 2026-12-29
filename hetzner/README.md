@@ -2,7 +2,7 @@
 
 This is the complete guide for a backup in a Hetzner Storage Box. It is for Macs with Apple silicon (M1 or later) and macOS 26 or later. For HostBrr, use [the other guide](../hostbrr/README.md).
 
-**Already set up?** Never run the setup again for an existing backup. To continue it on another Mac, see [Use a new Mac](RECOVERY.md#use-a-new-mac). To get a newer rrbackup, see [Update the tools](#update-the-tools).
+**Already set up?** Never run the setup again for an existing backup. To continue it on another Mac, see [Use a new Mac](RECOVERY.md#use-a-new-mac). To get a newer rrbackup, see [Update rrbackup](#update-rrbackup).
 
 **Lost a file, a drive or your Mac? Go straight to [RECOVERY.md](RECOVERY.md).**
 
@@ -79,7 +79,7 @@ Do the steps in order and finish each one before starting the next. If you see s
    sh install.sh --save-downloads
    ```
 
-   Wait for `INSTALLED`. The installer downloads restic and rclone from their publishers and compares each one with a known SHA-256 before using it. It keeps both downloads in a new folder named `offline`, so that you can install again without the internet. If it says `Keeping restic` or `Keeping rclone`, a newer version is installed already. That's fine.
+   Wait for `INSTALLED`. The installer downloads restic and rclone from their publishers and compares each one with a known SHA-256 before using it. It keeps both downloads in a new folder named `offline`, so that you can install again without the internet. It always installs exactly the versions that belong to this rrbackup.
 
 7. Close the Terminal window and open a new one. This must show a list of commands:
 
@@ -145,7 +145,7 @@ Your files are not encrypted, or are in a format rrbackup doesn't accept. Don't 
 
    At `Drive or folder with the originals`, type the old drive's name. At `Drive or folder with the copy`, type the new drive's name.
 
-4. Wait for `SAME`. If it says `DIFFERENT` or `CHANGED DURING THE COMPARISON`, see [The copy is different](RECOVERY.md#the-copy-is-different). Then read what it lists under `Left out of this comparison`. Files named `.DS_Store` hold only how Finder shows a folder, and the tags in files that start with `._` were compared. Look at anything else in that list yourself, for example at files in the old drive's Trash, before you rely on the new drive.
+4. Wait for `SAME`. It names the time at which rrbackup began its last look at both drives. What changes after that, it can't notice. If it says `DIFFERENT` or `CHANGED DURING THE COMPARISON`, see [The copy is different](RECOVERY.md#the-copy-is-different). Then read what it lists under `Left out of this comparison`. Files named `.DS_Store` hold only how Finder shows a folder, and the tags in files that start with `._` were compared. Look at anything else in that list yourself, for example at files in the old drive's Trash, before you rely on the new drive.
 5. Unplug the old drive. Keep it untouched until you have finished step 8.
 
 ### Erase a drive and encrypt it
@@ -216,14 +216,14 @@ The first time, and whenever you can't find or open the last one, [erase an empt
 Do this whenever rrbackup shows a line starting with `Inventory SHA-256`:
 
 1. Save the 64 characters with today's date in your password manager, or by hand on paper. Not only on this Mac, and not on `Records`, because then someone could change both together. Keep the older values too.
-2. Connect and unlock `Records`. Then run:
+2. Connect and unlock `Records`. Leave the drive you back up connected too, so that rrbackup can see that they are two separate devices. Then run:
 
    ```sh
    rrbackup records
    ```
 
 3. Enter the value **from where you saved it**, not from the Terminal window. This proves that you saved it correctly. Type `Records` as the drive.
-4. Wait for `INVENTORY SAVED`. Eject the stick and keep it unplugged.
+4. Wait for `INVENTORY SAVED`. Eject the stick and keep it unplugged. If it says `INVENTORY SAVED, BUT NOT COMPARED WITH YOUR DRIVE`, the drive you back up isn't connected. The copy is good, but nothing shows that `Records` is a device of its own. If you have the drive, connect it and run the command again.
 
 To use the copy, see [Verified recovery](RECOVERY.md#verified-recovery).
 
@@ -236,7 +236,7 @@ To use the copy, see [Verified recovery](RECOVERY.md#verified-recovery).
    rrbackup backup
    ```
 
-3. Wait for `BACKUP COMPLETE`. Copy the line below it, starting with `Backup 1`, into your paper record. Then [save your inventory](#save-your-inventory). If the backup is interrupted, run the same command again. It continues where it stopped.
+3. Wait for `BACKUP COMPLETE`. Copy the line below it, starting with `Backup 1`, into your paper record. The time in the lines above it says when rrbackup began its last look at the drive. What you change after that is only in the next backup. Then [save your inventory](#save-your-inventory). If the backup is interrupted, run the same command again. It continues where it stopped.
 4. Download and check everything that is now stored. At `The last Inventory SHA-256 you saved`, enter the value you saved in point 3. It proves that no backup is missing.
 
    ```sh
@@ -268,8 +268,8 @@ A backup counts only once you have restored it. Until the end of this step, don'
    - Press Return for the newest backup and Return again for everything.
    - Type `Second Copy` as the drive to restore to.
 
-3. Wait for `RESTORE COMPLETE`. rrbackup takes nothing from earlier runs on this Mac for this, so it shows that everything you need is really stored online. The last line shows the new folder, for example `/Volumes/Second Copy/Restored-2026-12-25-1530-ab12cd34`. Its name holds the date and the ID of the backup. If a restore is interrupted, the name starts with `Unfinished-` instead. Never use such a folder. Run the restore again.
-4. Eject `Second Copy`, connect it again and unlock it. Also connect the drive you back up. Quit all other apps and leave both drives alone until the end, because the comparison proves nothing if anything changes meanwhile. rrbackup notices that. Then compare every file:
+3. Don't open the new folder before the end. Wait for `RESTORE COMPLETE`. rrbackup takes nothing from earlier runs on this Mac for this, so it shows that everything in this backup is really stored online and came back. If it warns about links, see [Links](RECOVERY.md#links). The last line shows the new folder, for example `/Volumes/Second Copy/Restored-2026-12-25-1530-ab12cd34`. Its name holds the date and the ID of the backup. If a restore is interrupted, the name starts with `Unfinished-` instead. Never use such a folder. Run the restore again.
+4. Eject `Second Copy`, connect it again and unlock it. Also connect the drive you back up. Quit all other apps and leave both drives alone until the end, because the comparison proves nothing if anything changes meanwhile. Then compare every file:
 
    ```sh
    rrbackup compare --offline
@@ -278,7 +278,7 @@ A backup counts only once you have restored it. Until the end of this step, don'
    - For the originals, type the name of the drive you back up.
    - For the copy, type `Second Copy/` and the folder's name, for example `Second Copy/Restored-2026-12-25-1530-ab12cd34`.
 
-5. Wait for `OFFLINE COPY VERIFIED`. It means that every file was the same as on your drive when they were compared, that nothing in either place changed during that time, that the copy is on a different physical drive and that both drives are encrypted. [The copy is different](RECOVERY.md#the-copy-is-different) lists what it doesn't compare. The folder now has a name that starts with `Verified-`.
+5. Wait for `OFFLINE COPY VERIFIED`. It means that every file was the same as on your drive when they were compared, that nothing in either place had changed when rrbackup began its last look at both, that the copy is on a different physical drive and that both drives are encrypted. [The copy is different](RECOVERY.md#the-copy-is-different) lists what it doesn't compare. The folder now has a name that starts with `Verified-`.
    - Copy the line below that message into your paper record. After a loss, it tells you which folder to use.
    - Save the value after `Contents SHA-256`, including the `2-` in front, where you save your inventory values, next to the folder's name. If a later comparison shows the same value, the names, contents and tags of all files in this folder are what they are today. It says nothing about dates.
    - If it says `DIFFERENT` or `CHANGED DURING THE COMPARISON`, see [The copy is different](RECOVERY.md#the-copy-is-different). If it stops before comparing, see [Not an offline copy](RECOVERY.md#not-an-offline-copy).
@@ -294,7 +294,7 @@ A backup counts only once you have restored it. Until the end of this step, don'
    - Type **Main**, Crypt, Salt and Restic from paper.
    - Choose the newest Hetzner snapshot, then the newest backup.
    - For the path, enter one small folder, for example `/Trips`.
-   - For the drive, type `THIS MAC` and wait for `SELECTED FILES RESTORED`. The new folder is in your home folder. Its name starts with `Part-`, because it holds only a part of the backup. Look at the files, then delete that folder.
+   - For the drive, type `THIS MAC` and wait for `SELECTED FILES RESTORED`. The new folder is in your home folder. Its name starts with `Part-`, because it holds only a part of the backup. Look at the files, then delete that folder. If the drive you back up is case-sensitive, `THIS MAC` can't hold its files. Then type `Second Copy`, and afterwards delete only the new folder whose name starts with `Part-`.
 
 8. Prepare for a new Mac, so that you can install rrbackup even without GitHub:
    - In Finder, copy the `backup-main` folder from Downloads to `Second Copy`, including its `offline` folder. Rename the copy to `rrbackup-` and the first eight characters of the installer's SHA-256, for example `rrbackup-1a2b3c4d`.
@@ -322,7 +322,7 @@ You are done.
 | When | Do this |
 | --- | --- |
 | After important changes, and at least once a week | Connect the drive, quit apps that use it and run `rrbackup backup`. Enter the last inventory value you saved. Copy the `Backup` line into your record and [save your inventory](#save-your-inventory). |
-| Every month | [Update the tools](#update-the-tools). In Hetzner Console, check that new automatic snapshots appear and that less than 75% of the space is used. After a `BACKUP COMPLETE`, create a manual snapshot. Keep at least the three newest manual ones. |
+| Every month | Look for [a new version of rrbackup](#update-rrbackup). In Hetzner Console, check that new automatic snapshots appear and that less than 75% of the space is used. After a `BACKUP COMPLETE`, create a manual snapshot. Keep at least the three newest manual ones. |
 | Every three months | [Renew the offline copy](#renew-the-offline-copy). |
 | Every year | [Rehearse a loss](#rehearse-a-loss). |
 
@@ -346,25 +346,24 @@ The older copies stay. Never delete one to make space for a new one.
    A file that you made and deleted again between two offline copies is in neither of them. It is only at Hetzner. If that matters to you, renew the offline copy more often.
 7. Eject and unplug the drive.
 
-### Update the tools
+### Update rrbackup
 
-Before a macOS upgrade, read the note at the start of [step 4](#step-4-encrypt-your-drives). Then update restic and rclone. Run these one at a time. Both programs verify the publisher's signature before they replace themselves. The folder on `Second Copy` keeps the versions that the installer lists, and they can open this backup too.
+rrbackup, restic and rclone belong together, and you update them together. **Don't use the update commands of restic and rclone themselves.** rrbackup works only with the exact versions that it was tested with, and refuses any other.
 
-```sh
-sudo /Library/RRBackup/tools/restic self-update
-```
+Before a macOS upgrade, read the note at the start of [step 4](#step-4-encrypt-your-drives).
 
-```sh
-sudo /Library/RRBackup/tools/rclone selfupdate
-```
+Once a month, open this repository on GitHub and choose **Actions**, then **Test**. Look at the newest run on `main`:
+
+- **It has a green checkmark and is at most two weeks old:** the program passed every test, and nobody has reported a weakness in restic or rclone that wasn't looked at. The tests run every week by themselves.
+- **It is red or older:** ask the person who reviewed the program whether you need a new version. Your backup still works. GitHub also stops the weekly tests if nothing in the repository changes for 60 days. Its owner can turn them on again on the same page.
+
+The front page of the repository shows when it was last changed. If that is later than the date next to `Installer` on Sheet 2, get the new version. Repeat [step 2](#step-2-install-rrbackup) with a new download and the SHA-256 of the new version. After that, run the command below. Then restore one small folder with `rrbackup restore` and open a file in it.
 
 ```sh
 rrbackup list
 ```
 
-That shows only that the new versions can log in and read the list. So also restore one small folder with `rrbackup restore` and open a file in it.
-
-To update rrbackup itself, repeat [step 2](#step-2-install-rrbackup) with a new download and the SHA-256 of the new version. Then repeat point 8 of [step 8](#step-8-prove-that-you-can-restore). The new version gets a folder of its own on `Second Copy`, and its SHA-256 goes below the old one on both copies of Sheet 2. Keep the old folder and the old value until the new folder has passed that check. Only then cross out the old value and delete the old folder, which is named `backup-main` if an earlier version of this guide made it. Your records, your backup and your offline copies stay as they are. Don't run `rrbackup start` again. If a later `rrbackup compare --offline` has no record of a copy that an earlier version made, keep that copy and [renew the offline copy](#renew-the-offline-copy).
+Then repeat point 8 of [step 8](#step-8-prove-that-you-can-restore). The new version gets a folder of its own on `Second Copy`, and its SHA-256 goes below the old one on both copies of Sheet 2. Keep the old folder and the old value until the new folder has passed that check. Only then cross out the old value and delete the old folder, which is named `backup-main` if an earlier version of this guide made it. Your records, your backup and your offline copies stay as they are. Don't run `rrbackup start` again. If a later `rrbackup compare --offline` has no record of a copy that an earlier version made, keep that copy and [renew the offline copy](#renew-the-offline-copy).
 
 ### Use two offline drives
 
@@ -382,14 +381,27 @@ Whoever renews the only offline copy has to connect it, and for that time nothin
 Do this once after step 8, and then every year. It shows whether you could start again from nothing.
 
 1. Take another Mac that you trust, with FileVault on, and only these: Sheet 1 and Sheet 2 from **one** of your two buildings, `Second Copy`, `Records` and the last inventory value. Don't look at anything else, as if it were gone.
-2. Install rrbackup there with the folder on `Second Copy` and the SHA-256 on Sheet 2, as in [step 2](#step-2-install-rrbackup).
-3. Do [Verified recovery](RECOVERY.md#verified-recovery). At `Path to restore`, type one small folder. As the drive to restore to, type `THIS MAC`. At the last question press Return. **Don't type `ADOPT`,** because the backup stays with your own Mac.
-4. Open the restored files. If anything was missing, unreadable or unclear, correct it now, on both copies of the sheets.
-5. Move the restored folder to the Trash and empty it. Then [remove rrbackup from that Mac](RECOVERY.md#remove-rrbackup-from-a-mac), with its records. Eject both drives and put everything back.
+2. Make a new account there, only for this. It has a home folder of its own, so nothing that is already on that Mac is changed. Open **System Settings > Users & Groups** and click **Add User**. For **New User** choose **Administrator**, and name it `Rehearsal`. Log out and log in with it. Do the points up to 6 in this account.
+3. Look whether that Mac already has rrbackup, and write down the answer, `yes` or `no`. In Terminal, run:
+
+   ```sh
+   [ -e /Library/RRBackup ] && echo yes || echo no
+   ```
+
+4. Install rrbackup with the folder on `Second Copy` and the SHA-256 on Sheet 2, as in [step 2](#step-2-install-rrbackup). If it was there already, this replaces only the program.
+5. Do [Verified recovery](RECOVERY.md#verified-recovery). At `Path to restore`, type one small folder. As the drive to restore to, type `THIS MAC`. If the drive you back up is case-sensitive, type `Second Copy` instead. At the last question press Return. **Don't type `ADOPT`,** because the backup stays with your own Mac.
+6. Open the restored files. If anything was missing, unreadable or unclear, correct it now, on both copies of the sheets. If you restored to `Second Copy`, delete the new folder there, whose name starts with `Part-`, and nothing else. Eject both drives. Only if you wrote down `no`, remove the program:
+
+   ```sh
+   sudo rm -rf /Library/RRBackup /etc/paths.d/rrbackup
+   ```
+
+7. Log out and log in with the account that was there before. In **System Settings > Users & Groups**, click the **Info** button next to `Rehearsal`, then **Delete User**, and choose **Delete the home folder**. That removes the restored files too. Check the name twice and **delete no other account.** Put everything back.
 
 ### What is not backed up
 
 - Top-level folders that macOS manages: `.Spotlight-V100`, `.Trashes`, `.fseventsd`, `.TemporaryItems` and `.DocumentRevisions-V100`. **`.Trashes` is the drive's Trash,** so what is in it is not backed up. rrbackup names each folder that it leaves out. A file or link with one of these names is yours, so it is backed up.
+- What a link leads to, if that is on another drive or on the Mac's own disk. A backup and an offline copy hold only the link itself. See [Links](RECOVERY.md#links).
 - Creation dates, the Finder's Locked setting and access control lists. File contents, folders, modification dates and Finder tags are kept.
 - Files on other drives, files on a drive or disk image that is connected in a folder of this one, and files that exist only in iCloud or another cloud service.
 - What a file was at a moment between two backups. Each backup holds the drive as it was during that backup.

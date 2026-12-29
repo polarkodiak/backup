@@ -3,6 +3,7 @@
 Runs only against made-up files, a local server and, on a Mac, new virtual drives."""
 import concurrent.futures
 import filecmp
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -265,6 +266,65 @@ def restore_choices(c):
     seen = c.run("restore", *c.secrets(), NEWEST, ALL, ("own disk: ", "THIS MAC"))
     assert c.restored(seen).parent == c.home
     same(c.source, c.restored(seen))
+
+
+def in_the_way(c):
+    """Something else writes into the new folder while restic fills it. restic then leaves out what belongs there, and still ends
+    without an error. That must never be called complete."""
+    names = {"file": "Trips/Day One.txt", "empty": "empty", "link": "link"}
+    (c.source / "empty").touch()
+    (c.source / "link").symlink_to("big.bin")
+    (c.source / "Trips/.DS_Store").write_text("how Finder shows it")
+    (c.source / "Trips/up").symlink_to("../big.bin")
+    c.start()
+    c.backup()
+    places = []
+
+    def restore(act, *, path="", **options):
+        """act gets the new folder as soon as there is one. restic needs longer to begin."""
+        ended, before = threading.Event(), set(c.spare.glob("Unfinished-*"))
+
+        def watch():
+            while not ended.is_set():
+                for place in set(c.spare.glob("Unfinished-*")) - before:
+                    places.append(place)
+                    return act(place)
+        helper = threading.Thread(target=watch)
+        helper.start()
+        try:
+            return c.run("restore", *c.secrets(), NEWEST, ("for everything: ", path), ("own disk: ", c.spare.name), **options)
+        finally:
+            ended.set()
+            helper.join()
+
+    def put(name, make):
+        def act(place):
+            (place / name).parent.mkdir(exist_ok=True)
+            make(place / name)
+        return act
+    unfinished, left_out = "NOT EVERYTHING IS AS IN THE BACKUP", "was left out, because something else was in its place"
+    never = ("RESTORE COMPLETE", "FILES RESTORED", "Your files are in", "KEPT ON THIS MAC")
+    for name, make in ((names["file"], lambda path: path.write_text("HELLO")), (names["file"], lambda path: path.write_text("")), (names["empty"], lambda path: path.touch()),
+                       (names["link"], lambda path: path.symlink_to("big.bin"))):
+        for path in ("", "/" + name):
+            seen = restore(put(name, make), path=path, status=1, has=(unfinished, f"/{name}: {left_out}", "not-restored.txt"), lacks=never)
+            assert (c.home / ".rrbackup/not-restored.txt").read_text() == f"/{name}\t{left_out}\n" and places[-1].is_dir(), seen
+    seen = restore(put("mine.txt", lambda path: path.write_text("x")), status=1, has=(unfinished, "/mine.txt: is not from the backup"), lacks=never)
+    # What is in the way is of another kind. restic puts a folder in the place of a file, but not a file in the place of a folder.
+    restore(put("big.bin", lambda path: path.mkdir()), status=1, lacks=never)
+    same(c.source, c.restored(restore(lambda place: (place / "Trips").write_text("x"), has="RESTORE COMPLETE")))
+    # Finder's own files hurt nobody.
+    for path in ("", "/Trips"):
+        seen = restore(put("Trips/.DS_Store", lambda path: path.write_text("Finder was here")), path=path, has="FILES RESTORED" if path else "RESTORE COMPLETE", lacks="WARNING")
+        assert (c.restored(seen) / "Trips/.DS_Store").read_text() == "Finder was here"
+    same(c.source, c.restored(restore(lambda place: None, has="RESTORE COMPLETE")))
+    # A link with a full path opens the original, not what was restored. That is said, and the copy is still the same as the drive.
+    (c.source / "original").symlink_to(c.source / "big.bin")
+    (c.source / "Trips/elsewhere").symlink_to("../../nothing here")
+    c.backup()
+    seen = restore(lambda place: None, has=("WARNING: 2 link(s) in this folder lead out of it", "See 'Links'", "RESTORE COMPLETE"))
+    assert set((c.home / ".rrbackup/links.txt").read_text().splitlines()) == {f"/original -> {c.source}/big.bin", "/Trips/elsewhere -> ../../nothing here"}
+    c.run("compare", ("originals: ", c.source.name), ("the copy: ", str(c.restored(seen).relative_to(c.spare.parent))), has="SAME. ")
 
 
 def lost_mac(c):
@@ -1268,23 +1328,26 @@ def guide_shell(case):
     make = [body for _, body in everything if "new_password" in body]
     manual = [body for language, body in everything if language == "zsh" and "New drive: " not in body and body not in make]
     assert len(manual) == 4 and len(make) == 1 + case.hetzner
+    # The tests of other computers have other builds of restic and rclone.
+    builds = {} if MAC else {value: hashlib.sha256((TOOLS / name).read_bytes()).hexdigest() for name, value in b.BUILDS.items()}
     settings = dict(case.env(), RCLONE_CONFIG_STORAGE_TYPE="local", RESTIC_REPOSITORY="elsewhere", RESTIC_PASSWORD="wrong")
     zsh = Terminal([shutil.which("zsh"), "-f", "-i"], settings)
 
     def paste(body, *replies, result, server=case.server):
         for old, new in (("/Library/RRBackup/tools", TOOLS), (case.provider.host("$LOGIN"), "127.0.0.1"),
-                         (f"PORT={case.provider.port}", f"PORT={server.port}"), ("/Volumes/", str(case.spare.parent) + "/")):
+                         (f"PORT={case.provider.port}", f"PORT={server.port}"), *builds.items(), ("/Volumes/", str(case.spare.parent) + "/")):
             body = body.replace(old, str(new))
         return zsh.paste(body, *replies, result=result)
     paste(clean, result="% ")
     if not MAC:
-        # What macOS says about a drive. The ID can change while files are restored.
-        paste('diskutil() { print -r -- "$3"; }', result="% ")
-        paste('plutil() { local p; [[ "$6" == - ]] || { sed -n "s/.*\\"$2\\": \\"\\([^\\"]*\\).*/\\1/p" "$6"; return; }; '
-              'read -r p; [[ -d "$p" ]] || return 1; case $2 in MountPoint) print -r -- "$p";; Internal) print false;; '
-              'FilesystemType) print apfs;; FileVault) print $ENCRYPTED;; '
-              'VolumeUUID) if [[ -n "$SWAPPED" && -n "$(print -r -- "$p"/Unfinished-*(N))" ]]; then print ${(l:36::0:):-}; '
-              'else cat "${p:h}/.${p:t}"; fi;; esac; }', result="% ")
+        # What macOS says about a drive. The ID can change while files are restored. ANSWER changes the list of all drives.
+        paste('uuid_of() { if [[ -n "$SWAPPED" && -n "$(print -r -- "$1"/Unfinished-*(N))" ]]; then print ${(l:36::0:):-}; else cat "${1:h}/.${1:t}"; fi; }', result="% ")
+        paste('diskutil() { local p; [[ $1 == apfs ]] || { print -r -- "$3"; return; }; for p in "' + str(case.spare.parent) + '"/*(/); do '
+              'jq -n --arg id "$(uuid_of "$p")" --arg part "part ${p:t}" \'{APFSVolumeUUID: $id, DeviceIdentifier: $part, Encryption: true, FileVault: true, '
+              'Locked: false, CryptoMigrationOn: false}\'; done | jq -s "{Containers: [{Volumes: []}, {Volumes: .}]} | ${ANSWER:-.}"; }', result="% ")
+        paste('plutil() { local p; [[ $1 != -convert ]] || { cat; return; }; [[ "$6" == - ]] || { sed -n "s/.*\\"$2\\": \\"\\([^\\"]*\\).*/\\1/p" "$6"; return; }; '
+              'read -r p; [[ -d "$p" ]] || return 1; case $2 in MountPoint) print -r -- "$p";; Internal) print false;; DeviceIdentifier) print -r -- "part ${p:t}";; '
+              'FilesystemType) print apfs;; FileVault) print $ENCRYPTED;; VolumeUUID) uuid_of "$p";; esac; }', result="% ")
         paste("ENCRYPTED=true", result="% ")
     return zsh, paste, manual, make
 
@@ -1337,7 +1400,7 @@ def safe_login(c):
     ready(fresh[role], "Passwords ready: yes", *whole)
     (c.root if not c.hetzner else c.store).joinpath(".ssh/authorized_keys").write_text("ssh-ed25519 AAAA someone")
     c.settle()
-    ready(fresh[role], "Passwords ready: yes", *whole, ssh="authorized_keys")
+    ready(fresh[role], "Passwords ready: yes", *whole, ssh='["authorized_keys"]')
 
     def restored():
         restic, before = ("password for repository: ", c.pw["Restic"]), len(zsh.seen)
@@ -1353,7 +1416,8 @@ def safe_login(c):
     if c.hetzner:  # Now everything but the snapshot is gone.
         shutil.rmtree(c.folder / "backup")
         c.settle()
-        ready(fresh[role], "Passwords ready: yes", ("2026-12-24T03-00-00/", None), ("backup as it is now: ", snapshot.name), ssh="authorized_keys")
+        ready(fresh[role], "Passwords ready: NO", ("2026-12-24T03-00-00", None), ("backup as it is now: ", "../" + snapshot.name), ssh='["authorized_keys"]')
+        ready(fresh[role], "Passwords ready: yes", ("2026-12-24T03-00-00", None), ("backup as it is now: ", snapshot.name), ssh='["authorized_keys"]')
         restored()
     paste("exit", result="% ")
     zsh.send(b"exit\n")
@@ -1362,6 +1426,7 @@ def safe_login(c):
 
 def guide_commands(c):
     """Run the commands that RECOVERY.md prints for a restore without rrbackup, changing only the server and places."""
+    (c.source / "Trips/.DS_Store").write_text("how Finder shows it")
     c.start()
     c.backup()
     chosen, when, c.state_of_test = *(c.state()["snapshots"][-1][key] for key in ("id", "time")), c.state()["snapshots"][0]["id"]
@@ -1389,6 +1454,11 @@ def guide_commands(c):
     paste("echo still-here", result="\nstill-here")
     assert not any(f"{word} password: " in zsh.seen[before:] for word in b.NAMES) and "for repository" not in zsh.seen[before:]
     assert not list(c.spare.glob("*-*"))
+    # Other versions of restic or rclone are used only if the person has checked them.
+    for value in b.BUILDS.values():
+        for reply, result in (("", "Nothing was sent."), ("yes", "Nothing was sent."), ("checked", "Nothing was sent."), ("CHECKED", "verified: yes")):
+            paste(manual[0].replace(value, "0" * 64), (name, c.user), (new, c.server.pin), ("type CHECKED: ", reply), result=result)
+            zsh.expect("% ")
     # The provider has changed its key. Only the exact new value is accepted.
     for wrong in ("yes", "SHA256:", c.provider.pin, c.server.pin[:-1]):
         paste(manual[0], (name, c.user), (new, wrong), result="verified: NO, stop here")
@@ -1430,6 +1500,13 @@ def guide_commands(c):
         nothing(name, says="Not an encrypted external drive: ")
     if not MAC:
         paste("ENCRYPTED=true", result="% ")
+        # The list of all drives has to agree. Anything that is missing in it counts as a no.
+        for value in ("null", "{}", "{Containers: []}", ".Containers[1].Volumes += .Containers[1].Volumes", *(f"(.Containers[1].Volumes[] | .{key}) = {value}" for key, value in (
+                ("Encryption", "false"), ("Encryption", "null"), ("FileVault", "false"), ("Locked", "true"), ("Locked", "null"), ("CryptoMigrationOn", "true"),
+                ("CryptoMigrationOn", "null"), ("DeviceIdentifier", "null"), ("APFSVolumeUUID", "null")))):
+            paste(f"ANSWER='{value}'", result="% ")
+            nothing(c.spare.name, says="Not an encrypted external drive: ")
+        paste("ANSWER=", result="% ")
     for wrong in ("", chosen[:7], "0" * 8, c.state_of_test, "x", c.pw["Crypt"], c.pw["Crypt"][7:]):
         shown = wrong if re.fullmatch("[0-9a-f]{8,64}", wrong) else "\r\n"
         nothing(c.spare.name, sid=wrong, says="show exactly one backup with the ID: " + shown)
@@ -1444,7 +1521,7 @@ def guide_commands(c):
     if not MAC:
         # Another drive takes the place of the chosen one while files are restored.
         paste("SWAPPED=yes", result="% ")
-        paste(manual[3], *what, ("Drive to restore to: ", c.spare.name), (sure, "RESTORE"), restic, result="Summary: Restored")
+        paste(manual[3], *what, ("Drive to restore to: ", c.spare.name), (sure, "RESTORE"), restic, result="Reading the restored files again.")
         zsh.expect("Restored and verified: NO")
         paste("SWAPPED=", result="% ")
         other, = c.spare.glob("*-*")
@@ -1455,11 +1532,33 @@ def guide_commands(c):
     nothing(c.spare.name, (sure, "RESTORE"), sid=capital, says="This backup needs a case-sensitive drive")
     if not MAC:
         paste("unfunction touch rm", result="% ")
+    # Something else gets into the new folder while restic still waits for its password.
+    def occupied(act, result, *more):
+        for old in c.spare.glob("*-*"):
+            shutil.rmtree(old) if old.is_dir() and not old.is_symlink() else old.unlink()
+        paste(manual[3], *what, ("Drive to restore to: ", c.spare.name), (sure, "RESTORE"), result=restic[0])
+        place, = c.spare.glob("Unfinished-*")
+        act(place)
+        zsh.send(restic[1].encode() + b"\n")
+        for text in (*more, "Restored and verified: " + result):
+            zsh.expect(text)
+        zsh.expect("% ")
+        return place
+    left_out = "Left out, because something else was in its place: "
+    for name, make in (("big.bin", lambda path: path.write_text("mine")), ("Trips/Day One.txt", lambda path: (path.parent.mkdir(), path.symlink_to("x")))):
+        assert occupied(lambda place: make(place / name), "NO", f'{left_out}"/{name}"').is_dir() and not list(c.spare.glob("Restored-*"))
+    occupied(lambda place: ((place / "Trips").mkdir(), (place / "Trips/.DS_Store").write_text("Finder was here")), "yes")
+    # Its later name is taken.
+    for make in (lambda path: path.mkdir(), lambda path: path.write_text("x"), lambda path: path.symlink_to("nowhere")):
+        place = occupied(lambda place: make(place.with_name(place.name.replace("Unfinished", "Restored"))), "NO")
+        assert place.is_dir() and not list(c.spare.glob("Restored-*/Unfinished-*"))
+    for old in c.spare.glob("*-*"):
+        shutil.rmtree(old) if old.is_dir() and not old.is_symlink() else old.unlink()
     # Each of these is restored without errors. Only the mark says whether anything was missing from the start.
     for sid, mark in ((others[0], "INCOMPLETE"), (others[1], "NOT CONFIRMED"), (chosen, "complete")):
         for old in c.spare.glob("*-*"):
             shutil.rmtree(old)
-        paste(manual[3], ("Backup ID: ", sid[:12]), ("Drive to restore to: ", c.spare.name), (sure, "RESTORE"), restic, result="Summary: Restored")
+        paste(manual[3], ("Backup ID: ", sid[:12]), ("Drive to restore to: ", c.spare.name), (sure, "RESTORE"), restic, result="Reading the restored files again.")
         zsh.expect("Restored and verified: yes")
         zsh.expect("Your files are in ")
         zsh.expect(f"\nThis backup is marked: {mark}\r\n")
@@ -1678,7 +1777,7 @@ class MacVolumes:
 # The slowest come first, so they overlap with the rest.
 SCENARIOS = (stored_files, interrupted, setup_interrupted, comparing, changed_inventory, inventory_recovery, unread, second_mac,
              sample_interrupted, interrupted_check, routine, changing, ssh_keys, new_mac, wrong_passwords, attacked, finding,
-             damaged, old_records, restore_choices, capitals, lost_mac, drive_replaced, damaged_records,
+             damaged, old_records, restore_choices, in_the_way, capitals, lost_mac, drive_replaced, damaged_records,
              typed_from_paper, wrong_answers, protected, guide_commands, few_connections, occupied, earlier_version,
              cut_off, rewritten, rehearsal, own_names, safe_login, dates, forgotten_evidence, older_records, everything_lost)
 ONLY = {stored_files: HETZNER, few_connections: HOSTBRR, earlier_version: HETZNER, rehearsal: HETZNER}

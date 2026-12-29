@@ -235,15 +235,35 @@ def passwords():
     return {name: b.new_password(name) for name in b.NAMES}
 
 
+# What macOS stores in such a file if there is nothing for very old programs. mac.py looks whether it still does.
+NO_FORK = struct.pack(">4I", 256, 256, 0, 30) + b"This resource fork intentionally left blank   ".ljust(240, b"\0") + struct.pack(">4I", 256, 256, 0, 30) \
+    + struct.pack(">IHBBHHh", 0, 0, 0, 0, 28, 30, -1)
+
+
+def tag_list(finder=bytes(32), **tags):
+    """The part of a companion file with the tags. Where it starts in the file is known only later."""
+    def at(start):
+        names = [name.replace("__", ".").encode() + b"\0" for name in tags]
+        place = 70 + sum((11 + len(name) + 3) // 4 * 4 for name in names)
+        entries, bodies = b"", b""
+        for name, body in zip(names, tags.values()):
+            entries += (struct.pack(">IIHB", start + place + len(bodies), len(body), 0, len(name)) + name).ljust((11 + len(name) + 3) // 4 * 4, b"\0")
+            bodies += body
+        total = start + place + len(bodies)
+        return finder + b"\0\0ATTR" + struct.pack(">IIII12xHH", 0, total, start + place, len(bodies), 0, len(tags)) + entries + bodies
+    return at
+
+
 def companion(*parts, magic=0x00051607, version=0x00020000, count=None, shift=0, more=b""):
     """A file in which macOS keeps tags on a drive that can't store them. Each part has a number and its contents."""
-    parts = parts or ((9, b"tags" * 9), (2, b"fork"))
-    place = 26 + 12 * len(parts)
+    parts = parts or ((9, tag_list()), (2, NO_FORK))
+    place, bodies = 26 + 12 * len(parts), []
     head = struct.pack(">II16xH", magic, version, len(parts) if count is None else count)
     for kind, body in parts:
-        head += struct.pack(">III", kind, place + shift, len(body))
-        place += len(body)
-    return head + b"".join(body for _, body in parts) + more
+        bodies.append(body(place) if callable(body) else body)
+        head += struct.pack(">III", kind, place + shift, len(bodies[-1]))
+        place += len(bodies[-1])
+    return head + b"".join(bodies) + more
 
 
 def random_file(path, count):

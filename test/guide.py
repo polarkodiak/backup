@@ -730,7 +730,7 @@ def renew(p):
 STEPS = {"step-1-secure-the-mac": secure_mac, "step-2-install-rrbackup": install, "step-3-make-the-passwords": lambda p: None,
          "step-5-set-up-the-online-storage": new_storage, "step-6-connect-and-test": lambda p: (p.run("start"), p.go("README.md", "save-your-inventory")),
          "step-7-make-the-first-backup": first_backup, "step-8-prove-that-you-can-restore": second_copy,
-         "update-the-tools": lambda p: p.need("internet"), "renew-the-offline-copy": renew, "restore-without-rrbackup": without_rrbackup, "get-a-safe-login": safe_login, "make-a-new-password-without-rrbackup": by_block}
+         "update-rrbackup": lambda p: p.need("internet"), "renew-the-offline-copy": renew, "restore-without-rrbackup": without_rrbackup, "get-a-safe-login": safe_login, "make-a-new-password-without-rrbackup": by_block}
 
 
 # What each sentence means -----------------------------------------------------------
@@ -868,6 +868,7 @@ MEANINGS = [
     # Restore files
     (r"^RUN rrbackup find", None, "see"), (r"^RUN rrbackup restore$", None, "run"), (r"^Open the files before you delete", None, "see"),
     (r"^Then run `rrbackup backup` and \[save", None, "run", "go"), (r"^To prove that no backup is missing or was changed", None, "see"),
+    (r"^\*\*`NOT EVERYTHING IS AS IN THE BACKUP`|^A link in there can still open an original", None, "see"),
     # Replace the drive
     (r"^Encrypt it as in \[Erase a drive", None, "go", make_drive),
     (r"^If someone may know that password, use a new one", known("drive"), new_passwords("Drive"), make_drive),

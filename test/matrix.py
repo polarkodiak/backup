@@ -304,7 +304,7 @@ def every_password():
 CALMING = re.compile(r"\b(COMPLETE|COMPLETE\.|VERIFIED|CHECKED|FINISHED|SAME|SAVED|RESTORED|RECONNECTED|NO SSH KEYS|verified|[Cc]onfirmed|untouched|"
                      r"not affected|Nothing (?:was (?!restored)|already)|No password was|is empty|erased from|came from|intact|is there|(?:was|were) compared|"
                      r"changes no|always|can't open|only from|now continues|is recorded|no backup in|changed none|changes none|on a different|matched|is set up|"
-                     r"were renamed|passwords are enough|You can still|have the same|and no others|proves)\b")
+                     r"were renamed|passwords are enough|You can still|ha(?:ve|d) the same|and no others|proves|[Ee]verything was|this backup holds|on another device)\b")
 ASSURANCES = {
     "Nothing was changed": "model.Story.act",
     "Nothing already stored was lost": "model.Story.act",
@@ -352,8 +352,12 @@ ASSURANCES = {
     "were compared": "refusals.comparing",
     "were not compared": "refusals.comparing",
     "SAME.": "refusals.comparing",
-    "have the same names": "refusals.comparing",
-    "Nothing in either place changed while": "meanwhile.the_same",
+    "had the same names": "meanwhile.the_same",
+    "Everything was stored as it was on the drive at": "meanwhile.backed_up",
+    "Everything that this backup holds was restored": "refusals.restoring",
+    "It is on another device than your files": "refusals.records",
+    "INVENTORY SAVED, BUT NOT COMPARED WITH YOUR DRIVE": "refusals.records",
+    "so this doesn't prove it": "refusals.another_mac",
     "CHANGED DURING THE COMPARISON, so it proves nothing": "refusals.comparing",
     "on a different physical drive": "refusals.comparing",
     "OFFLINE COPY VERIFIED": "model.judge",
@@ -430,7 +434,6 @@ CLAIMS = {
     "`rrbackup compare --offline` compares every file": "model.judge",
     "is the only copy that someone with your storage password can't delete": OUTSIDE + "the drive is unplugged",
     "`sh install.sh --check` proves that a stored copy is complete and unchanged": "docs.check_folder",
-    "`sh install.sh --replace` always goes back": "mac.updates",
     "It proves that no backup was removed or added since you saved it": "scenarios.changed_inventory",
     "It also fails if the program gives an assurance": "matrix.every_assurance",
     "it checks that nothing was changed": "refusals.case",

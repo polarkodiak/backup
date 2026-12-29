@@ -62,7 +62,7 @@ Use this only if the first two points of [Save an unlocked drive](#save-an-unloc
 4. Run it there again, because each time it makes new passwords. Copy only its **Drive** onto a separate piece of paper and write `temporary` next to it.
 5. On the Mac you trust, encrypt one empty drive after the other. Each time, unplug every other drive from that Mac and do points 2 to 8 of [Erase a drive and encrypt it](README.md#erase-a-drive-and-encrypt-it). Name the first one `Rescue` and use the **temporary** password. Give the second one the name of the drive with your files and use the new **Drive** password from Sheet 1. If the drive with your files is case-sensitive, both have to be. Unlock the second one also by typing the password from the other sheet. Then eject both.
 6. Connect only `Rescue` to the unsafe Mac and unlock it there with the **temporary** password.
-7. On the unsafe Mac, open the drive with your files in Finder, show hidden files with **Shift-Command-period**, press **Command-A**, then **Command-C**. Open `Rescue` and press **Command-V**. Wait until copying finishes. If rrbackup is installed there, run the command below, which asks for no password. For the originals, type the name of the drive with your files, and for the copy `Rescue`. `SAME` shows that nothing was forgotten. It can't show what malware may have changed.
+7. On the unsafe Mac, open the drive with your files in Finder, show hidden files with **Shift-Command-period**, press **Command-A**, then **Command-C**. Open `Rescue` and press **Command-V**. Wait until copying finishes. If rrbackup is installed there, run the command below, which asks for no password. For the originals, type the name of the drive with your files, and for the copy `Rescue`. `SAME` shows that nothing was forgotten until rrbackup began its last look at both drives. It can't show what malware may have changed.
 
    ```sh
    rrbackup compare
@@ -120,14 +120,15 @@ Nothing from the old Mac is needed, but a saved inventory also proves that no ba
    - **Backup number:** one from before the problem. rrbackup offers the newest one, for which you press Return, only if it is `complete` and this Mac's records match the online backup exactly. Otherwise it says why. Compare number, date and ID with your paper record and type the number you want.
    - **Path:** exactly as `rrbackup find` shows it, for example `/Trips/Day One.jpg`. For a whole folder, `/Trips`. Leave out the drive's name. Press Return for everything. If a name has a character that can't be seen or typed, `find` shows its number instead, such as `\u202f`, and it doubles a backslash. Copy all of that too.
    - **Drive to restore to:** its name as in Finder, or `THIS MAC` for the Mac's own disk.
-4. Wait for the result:
+4. Don't open the new folder before the end. Wait for the result:
    - **`RESTORE COMPLETE`,** if you pressed Return for everything: this whole backup was restored without errors, and everything for it is still stored online. It doesn't mean that this is your last backup.
+   - **`NOT EVERYTHING IS AS IN THE BACKUP`:** see [the table](#when-something-goes-wrong). Don't use that folder.
    - **`SELECTED FILES RESTORED`,** if you entered a path: these files came from the online backup without errors. It says nothing about the rest of that backup.
    - **`RESTORED, BUT FILES MAY BE MISSING`:** the files are intact, but there may be others or newer ones. The lines below it say why.
 
    The last two lines show which backup it was and the folder with your files. Compare date and ID with your paper record. Open the files before you delete anything else.
 
-   The folder's name says what is in it: `Restored-` for the whole backup, `Part-` for only the path you entered. `Unfinished-` means that the restore was interrupted, so don't use that folder.
+   The folder's name says what is in it: `Restored-` for the whole backup, `Part-` for only the path you entered. `Unfinished-` means that the restore was interrupted, or that something in it isn't as in the backup, so don't use that folder.
 
 5. Copy the files you need from that folder back to the drive you back up. Then run `rrbackup backup` and [save your inventory](README.md#save-your-inventory).
 
@@ -346,7 +347,7 @@ First run the same command again, unless the message says `DANGER` or that backu
 | --- | --- |
 | `command not found: rrbackup` | Close Terminal and open a new window. If that doesn't help, repeat [step 2](README.md#step-2-install-rrbackup). |
 | `invalid active developer path` | A macOS update removed Apple's command line tools. Run `xcode-select --install`. |
-| `is missing or unprotected` or `is too old` | Repeat [step 2](README.md#step-2-install-rrbackup), then [update the tools](README.md#update-the-tools). |
+| `is missing or unprotected` or `is not the one that belongs to this version` | Repeat [step 2](README.md#step-2-install-rrbackup). rrbackup works only with the restic and rclone that its installer brings. Don't update them by themselves. |
 | `The server did not answer` | See [No answer](#no-answer). |
 | `DANGER: this server is not…` | See [Server identity](#server-identity). |
 | `The server refused the login` | See [Login refused](#login-refused). |
@@ -360,9 +361,9 @@ First run the same command again, unless the message says `DANGER` or that backu
 | `No drive named … is connected and unlocked` | Connect and unlock the drive. Type its name exactly as in Finder. |
 | `is not APFS (Encrypted)` | See [step 4](README.md#step-4-encrypt-your-drives). |
 | `Operation not permitted` | In **System Settings > Privacy & Security > Files & Folders**, turn on **Removable Volumes** for Terminal. If that is already on, add Terminal under **Privacy & Security > Full Disk Access**. That lets Terminal read everything on the Mac, so turn it off again afterwards. Open a new Terminal window. |
+| `The installed programs are not the expected ones` | Run `sh install.sh` once more. If that doesn't help, remove the program as in [Remove rrbackup from a Mac](#remove-rrbackup-from-a-mac), but keep the records. Then repeat [step 2](README.md#step-2-install-rrbackup). |
 | `disk quota exceeded` | See [The online storage is getting full](#the-online-storage-is-getting-full). |
-| `API rate limit exceeded` | GitHub limits how often one internet connection can ask for updates. Wait an hour, then run the update again. |
-| `is missing or not the expected file`, `doesn't belong in this folder` or `Unexpected link at` | The folder with the installer is damaged, incomplete or changed, or something was added to it. Install nothing from it. Use the one on `Second Copy`, or download it again and check it as in [step 2](README.md#step-2-install-rrbackup). |
+| `is missing or not the expected file`, `doesn't belong in this folder`, `Not every folder in here can be read` or `Unexpected link at` | The folder with the installer is damaged, incomplete or changed, or something was added to it. Install nothing from it. Use the one on `Second Copy`, or download it again and check it as in [step 2](README.md#step-2-install-rrbackup). |
 | `Setup was interrupted` | Run `rrbackup start` again. |
 | `What setup created online is gone` | If you didn't delete it yourself, first [lock someone out](#lock-someone-out). Then set this Mac's records aside with the command in [Start a new backup](#start-a-new-backup) and run `rrbackup start` again. Nothing of yours was in it yet. |
 | `An access control list on … is unprotected` | Someone changed who may write to rrbackup's folder. Remove the program as in [Remove rrbackup from a Mac](#remove-rrbackup-from-a-mac), but keep the records. Then repeat [step 2](README.md#step-2-install-rrbackup). |
@@ -378,14 +379,17 @@ First run the same command again, unless the message says `DANGER` or that backu
 | `these backups are on record but are missing from` or `backups are missing or were changed` | See [Backups are missing](#backups-are-missing). |
 | `FILES MAY BE MISSING` | See the section that the lines below it name. |
 | `BACKED UP, BUT OLDER BACKUPS ARE MISSING OR CHANGED` or `DATA CHECKED, BUT BACKUPS ARE MISSING OR CHANGED` | The new backup is stored, or all data that is online now was intact when it was read. But another record on this Mac knows a backup that is gone or was changed. See [Backups are missing](#backups-are-missing). |
-| `Could not compare the new backup with the drive` | The files are stored, but nothing shows whether all of them are. Run `rrbackup backup` again. |
+| `restic gave an answer that…` | Run the command again. If this comes during a backup, files may be stored already, but nothing shows whether all of them are. If it stays, repeat [step 2](README.md#step-2-install-rrbackup). |
+| `NOT EVERYTHING IS AS IN THE BACKUP` or `was left out, because something else was in its place` | Something else on this Mac wrote into the new folder, or changed something there, before the restore was finished. Don't use that folder. The list shows which files are concerned, and the full list is in `~/.rrbackup/not-restored.txt`. Quit all other apps, don't open the new folder, and run the restore again. It makes another folder. |
+| `in this folder lead out of it` | See [Links](#links). |
+| `INVENTORY SAVED, BUT NOT COMPARED WITH YOUR DRIVE` | The copy is good, but the drive you back up isn't connected. If you have it, connect it and run `rrbackup records` again. If it is lost, look at `Records` yourself: it has to be a USB stick of its own, not a part of another drive. |
 | `Could not confirm the backup` | The files are stored, but the note that the backup is complete is not. Run `rrbackup backup` again. |
 | `The stored data changed during the check` | Another Mac was making a backup, or something else changed the online storage. Wait until no other Mac is backing up and run the check again. If it happens again without another Mac, [lock someone out](#lock-someone-out). |
 | `There is no recent interrupted check` | Run `rrbackup check` without `--continue`. |
 | `This backup is from a case-sensitive drive` | [Erase an empty drive](README.md#erase-a-drive-and-encrypt-it) as **APFS (Case-sensitive, Encrypted)** and restore to it. |
 | `DIFFERENT` | See [The copy is different](#the-copy-is-different). |
 | `CHANGED DURING THE COMPARISON`, `One of the drives changed` or `The folder with the copy changed` | Something changed before the comparison was finished, so it proves nothing. The list shows where. Quit all other apps, leave both drives alone and run the command again. |
-| `The list of files in the online storage isn't clear` | Run the command again. If it stays, [update the tools](README.md#update-the-tools). Until then, nothing that this command would have shown is certain. |
+| `The list of files in the online storage isn't clear` | Run the command again. If it stays, look for a new version as in [Update rrbackup](README.md#update-rrbackup). Until then, nothing that this command would have shown is certain. |
 | `macOS doesn't say everything`, `macOS doesn't say whether` or `macOS doesn't say which format` | Run the command again. If that doesn't help, restart this Mac. But if a drive is unlocked whose password you can't find, first do [Save an unlocked drive](#save-an-unlocked-drive). |
 | `is not the drive in this Mac's records` or `This Mac has no record that` | See [Not an offline copy](#not-an-offline-copy). |
 | `CHECK FINISHED IN SEVERAL RUNS` or `DATA CHECKED IN SEVERAL RUNS` | Some parts were read on an earlier day and may have changed since. After a sign of damage, run the check again without `--continue`. |
@@ -400,7 +404,7 @@ First run the same command again, unless the message says `DANGER` or that backu
 | `Your home folder is not on this Mac` | Restore to an encrypted external drive instead of `THIS MAC`. |
 | `this Mac reported a problem` | Read the text after `Details`. For `No space left on device`, make space on the Mac's own disk. For `Operation not permitted`, see that row above. |
 | `could not clear the clipboard` | If you pasted a password, copy any other text now, so that no other app can read the password. |
-| `something unexpected happened` | Update as in [Update the tools](README.md#update-the-tools) and run the command again. Nothing already stored was lost. |
+| `something unexpected happened` | Run the command again. If it stays, look for a new version as in [Update rrbackup](README.md#update-rrbackup). Nothing already stored was lost. |
 | `already running in another window` | Wait for the other window to finish. |
 
 ### No answer
@@ -536,7 +540,18 @@ If you can't explain every line, don't rely on this copy and don't delete an old
 
 **`CHANGED DURING THE COMPARISON`** means that something was written, added, moved or deleted in one of the two places before the comparison was finished. Then even files that looked the same may differ now. Quit all other apps, leave both drives alone and compare again.
 
-**What it doesn't compare:** permissions, creation dates, the dates of folders and links, modification dates that differ by up to two seconds, and whether two names belong to the same file (hard links). It names everything that it leaves out under `Left out of this comparison`: files named `.DS_Store`, the folders that macOS manages at the top of a drive, among them the Trash, and the contents of special files such as pipes. If the drive with the originals has another format than APFS, it also leaves out files starting with `._` in which macOS keeps tags. It compares the tags themselves. The full list is in `~/.rrbackup/left-out.txt`.
+**It can't notice what changes after its last look.** That look at both places takes a while, and the answer names the time when it began. So leave both drives alone until the command is finished.
+
+**What it doesn't compare:** permissions, creation dates, the dates of folders and links, modification dates that differ by up to two seconds, and whether two names belong to the same file (hard links). It names everything that it leaves out under `Left out of this comparison`: files named `.DS_Store`, the folders that macOS manages at the top of a drive, among them the Trash, and the contents of special files such as pipes. If the drive with the originals has another format than APFS, it also leaves out files starting with `._` in which macOS keeps tags, but only if macOS shows everything that is in them as tags of the file next to it. It compares the tags themselves. The full list is in `~/.rrbackup/left-out.txt`.
+
+### Links
+
+A link is an item that leads to a file or folder in another place, such as a symbolic link. A backup, a restored folder and an offline copy hold only the link itself, not what it leads to.
+
+- **A link that leads to another place on the same drive** in the form of a full path, such as `/Volumes/Family Photos/Trips`, still leads there after a restore. So if you open it in a restored folder, you see the file on your drive, not the restored one. Don't use it to check a restore, and don't change anything through it. If the drive is gone, it opens nothing until the files are back on a drive with the same name.
+- **A link that leads to another drive or to the Mac's own disk:** what it leads to was never in this backup. If you need it, copy it onto the drive you back up.
+
+After a restore, rrbackup counts the links that lead out of the restored folder. The full list is in `~/.rrbackup/links.txt`, with the place each one leads to. An alias made in Finder works in a similar way, but it is an ordinary file, so rrbackup can't recognize and count it. Nothing is wrong with the backup, and all files that it holds were restored.
 
 ### Not an offline copy
 
@@ -597,7 +612,7 @@ You need the paper sheets and an encrypted drive to restore to. In Disk Utility,
 
 **If you have done the first points of [Lock someone out](#lock-someone-out),** the storage can't be reached now. **Never turn on a login whose password someone else may know, not even for a short time.** They could delete the backup while you restore it. First do [Get a safe login](#get-a-safe-login).
 
-1. If rrbackup is not installed, download restic and rclone for Mac with Apple silicon from the websites above. Check them as those websites describe. Create a folder named `tools` in your home folder and put the two programs in it, named `restic` and `rclone`.
+1. If rrbackup is not installed, download restic 0.20.0 and rclone 1.76.1 for Mac with Apple silicon from the websites above. They belong to this page, which knows them. If they no longer work on your Mac, take the newest versions and check them as those websites describe. Create a folder named `tools` in your home folder and put the two programs in it, named `restic` and `rclone`.
 2. Open Terminal and start a clean shell. It knows nothing from other programs, and it forgets everything when it ends.
 
    ```sh
@@ -607,22 +622,28 @@ You need the paper sheets and an encrypted drive to restore to. In Disk Utility,
 3. Paste this whole block. Type the sub-account username, for example `u123456-sub1`. If [Get a safe login](#get-a-safe-login) sent you here, type the main username instead, such as `u123456`. At `New server identity`, only press Return, unless you are here because Hetzner has published a new one.
 
    ```zsh
-   export RCLONE_CONFIG=/dev/null RESTIC_CACHE_DIR=$(mktemp -d)
+   umask 077
+   export RCLONE_CONFIG=/dev/null RESTIC_PROGRESS_FPS=1 RESTIC_CACHE_DIR=$(mktemp -d)
    PIN=SHA256:XqONwb1S0zuj5A1CDxpOSuD2hnAArV1A3wKY7Z3sdgM
    VERIFIED= READY= KEYFILE=$(mktemp) ROLE=Access
    read -r "LOGIN?Username: "
    read -r "NEW?New server identity: "
-   if [[ "$LOGIN" =~ '^u[0-9]+(-sub[0-9]+)?$' && "$NEW" =~ '^(SHA256:[A-Za-z0-9+/]{43})?$' ]]; then
+   known() { [[ "$(shasum -a 256 < "$(whence -p "$1")")" == "$2  -" ]]; }
+   TOOLS=CHECKED
+   { known restic 9263cc41641f056b32a09ac133974bed8359d3310d2f42f9e9e46b19760d80bf && known rclone 51a57a38e5f45fab1ab3e0b90f97674b3d66180719bc89018ace9b99d78761f5; } 2>/dev/null ||
+     read -r "TOOLS?This page doesn't know this restic or rclone. If you have checked both as in point 1, type CHECKED: "
+   if [[ "$TOOLS" != CHECKED ]]; then echo "Get the two programs as in point 1. Nothing was sent."
+   elif [[ "$LOGIN" =~ '^u[0-9]+(-sub[0-9]+)?$' && "$NEW" =~ '^(SHA256:[A-Za-z0-9+/]{43})?$' ]]; then
      SERVER="$LOGIN.your-storagebox.de" PORT=23 PLACE=backup
      [[ "$LOGIN" == *-sub* ]] || ROLE=Main PLACE=mac-drive/backup
      ssh-keyscan -p "$PORT" -t ed25519 "$SERVER" > "$KEYFILE" 2>/dev/null
-     [[ "$(ssh-keygen -lf "$KEYFILE" | cut -d ' ' -f 2)" == "${NEW:-$PIN}" ]] && VERIFIED=yes
+     [[ -s "$KEYFILE" && "$(ssh-keygen -lf "$KEYFILE" | cut -d ' ' -f 2)" == "${NEW:-$PIN}" ]] && VERIFIED=yes
    else echo "That is not a username or a server identity. Nothing was sent."
    fi
    echo "Server identity verified: ${VERIFIED:-NO, stop here}"
    ```
 
-   Continue only after `Server identity verified: yes`. Otherwise no later block does anything. See [Server identity](#server-identity).
+   Continue only after `Server identity verified: yes`. Otherwise no later block does anything. If it asks for `CHECKED`, type that only if you have downloaded newer versions and checked them yourself. Otherwise press Return and do point 1 again. See [Server identity](#server-identity).
 
 4. Paste this whole block. Type each password exactly as written on paper, with its capital letter and all hyphens. Each one is checked on this Mac first, so a password from the wrong line is refused before anything is sent. After the main username, it asks for **Main** instead of Access. Then it lists Hetzner's snapshots. Press Return for the backup as it is now. If that is gone or damaged, type the name of the newest snapshot from before the problem.
 
@@ -647,16 +668,20 @@ You need the paper sheets and an encrypted drive to restore to. In Disk Utility,
      export RCLONE_CONFIG_STORAGE_HOST_KEY_ALGORITHMS=ssh-ed25519 RCLONE_CONFIG_STORAGE_KNOWN_HOSTS_FILE="$KEYFILE"
      export RCLONE_CONFIG_SECRET_TYPE=crypt RCLONE_CONFIG_SECRET_REMOTE="storage:$PLACE"
      export RCLONE_CONFIG_STORAGE_PASS="$ACCESS" RCLONE_CONFIG_SECRET_PASSWORD="$CRYPT" RCLONE_CONFIG_SECRET_PASSWORD2="$SALT"
-     READY=yes
-     if FOLDERS=$(rclone lsf storage: --dirs-only); then
-       [[ $'\n'"$FOLDERS"$'\n' != *$'\n.ssh/\n'* ]] || KEYS=$(rclone lsf storage:.ssh) || KEYS="can't be read"
-     else KEYS="can't be read"
+     READY=yes KEYS="can't be read"
+     names() { local all; all=$(rclone lsjson "storage:$1") && jq -cae 'if type == "array" and all(.[]; .Name | type == "string") then [.[].Name] else empty end' <<< "$all"; }
+     if FOUND=$(names ""); then
+       if ! jq -e 'index(".ssh")' <<< "$FOUND" > /dev/null; then KEYS=nothing
+       elif FOUND=$(names .ssh); then [[ "$FOUND" == "[]" ]] && KEYS=nothing || KEYS=$FOUND
+       fi
      fi
-     echo "In the folder for SSH keys: ${KEYS:-nothing}"
+     print -r -- "In the folder for SSH keys: $KEYS"
      if [[ "$ROLE" == Main ]]; then
-       rclone lsf storage:/home/.zfs/snapshot --dirs-only
+       ALL=$(names /home/.zfs/snapshot) && jq -r '.[] | select(test("^[A-Za-z0-9][A-Za-z0-9._:+-]*$"))' <<< "$ALL"
        read -r "SNAPSHOT?Snapshot, or press Return for the backup as it is now: "
-       [[ -z "$SNAPSHOT" ]] || RCLONE_CONFIG_SECRET_REMOTE="storage:/home/.zfs/snapshot/${SNAPSHOT%/}/$PLACE"
+       if [[ "$SNAPSHOT" =~ '^[A-Za-z0-9][A-Za-z0-9._:+-]*$' ]]; then RCLONE_CONFIG_SECRET_REMOTE="storage:/home/.zfs/snapshot/$SNAPSHOT/$PLACE"
+       elif [[ -n "$SNAPSHOT" ]]; then echo "That is not the name of a snapshot."; READY=
+       fi
      fi
    fi
    echo "Passwords ready: ${READY:-NO, stop here}"
@@ -676,7 +701,7 @@ You need the paper sheets and an encrypted drive to restore to. In Disk Utility,
 
    Each line shows the date, the ID, the drive, and whether the backup is `complete`. `INCOMPLETE` means that some files could not be read, and `NOT CONFIRMED` that nobody knows. Compare dates and IDs with your paper record: a line for a newer backup may be missing here, if someone deleted it. If restic reports a login or a password that doesn't work, start again at point 4.
 
-6. Paste this block. Type the first eight characters of the ID, or all of it. Then type the name of the drive to restore to as it is, without quotation marks.
+6. Paste this block. Type the first eight characters of the ID, or all of it. Then type the name of the drive to restore to as it is, without quotation marks. Don't open the new folder before the end.
 
    ```zsh
    read -r "SID?Backup ID: "
@@ -685,7 +710,20 @@ You need the paper sheets and an encrypted drive to restore to. In Disk Utility,
    [[ "$TO" == *-????-????-????-????-* ]] && TO=
    pick() { jq -r --arg id "$SID" '[.[] | select((.id | startswith($id)) and (.tags // [] | index("drive")))] | select(length == 1 and ($id | length) > 7)[0] | '"$1" <<< "$LIST"; }
    about() { diskutil info -plist "/Volumes/$TO" | plutil -extract "$1" raw -o - - 2>/dev/null; }
-   drive() { [[ "/Volumes/$TO" -ef "$(about MountPoint)" && "$(about Internal) $(about FilesystemType) $(about FileVault)" == "false apfs true" ]] && about VolumeUUID; }
+   drive() {
+     local id=$(about VolumeUUID) part=$(about DeviceIdentifier) all
+     [[ "/Volumes/$TO" -ef "$(about MountPoint)" && "$(about Internal) $(about FilesystemType) $(about FileVault)" == "false apfs true" ]] &&
+       all=$(diskutil apfs list -plist | plutil -convert json -o - -) &&
+       jq -e --arg id "$id" --arg part "$part" '[.Containers[].Volumes[] | select(.APFSVolumeUUID == $id or .DeviceIdentifier == $part)] | length == 1 and
+         (.[0] | .APFSVolumeUUID == $id and .DeviceIdentifier == $part and .Encryption == true and .FileVault == true and .Locked == false and .CryptoMigrationOn == false)' <<< "$all" > /dev/null &&
+       print -r -- "$id"
+   }
+   watch='reduce inputs as $it ({ends: 0, left: 0};
+     if $it.message_type == "status" then ("\r\($it.percent_done // 0 | . * 100 | floor)% " | stderr) as $_ | .
+     elif $it.message_type == "verbose_status" and $it.action != "restored" then .left += 1 |
+       if $it.item | endswith("/.DS_Store") then . else .bad = true | ("\nLeft out, because something else was in its place: \($it.item | tojson)\n" | stderr) as $_ | . end
+     elif $it.message_type == "summary" then .ends += 1 | .said = ($it.files_skipped // 0) | ("\rReading the restored files again.\n" | stderr) as $_ | .
+     else . end) | if .ends == 1 and .said == .left and .bad != true then "yes" else "no" end'
    FULL=$(pick .id) FROM=$(pick '.paths[0]') NAME=$(pick '.time[:10] + "-" + .time[11:13] + .time[14:16] + "-" + .id[:8]')
    CAPITALS=$(pick 'if .tags | index("case-sensitive") then "yes" else "no" end')
    SURE= DONE= DRIVE=$(drive) LINE=
@@ -707,23 +745,26 @@ You need the paper sheets and an encrypted drive to restore to. In Disk Utility,
      fi
      if [[ "$TEST" == capitals ]]; then echo "This backup needs a case-sensitive drive"; rmdir "$DEST"
      elif [[ "$TEST" != fine ]]; then echo "This drive could not be tested: $TO"
-     else restic -r rclone:secret:restic restore "$FULL:$FROM" --no-lock --verify --exclude-xattr com.apple.macl --exclude-xattr com.apple.provenance --overwrite never --target "$DEST" &&
-       [[ "$(drive)" == "$DRIVE" ]] && mv -n "$DEST" "/Volumes/$TO/Restored-${DEST##*/Unfinished-}" && DONE=yes
+     else
+       FINAL="/Volumes/$TO/Restored-${DEST##*/Unfinished-}"
+       ALL=$(setopt pipefail; restic -r rclone:secret:restic restore "$FULL:$FROM" --no-lock --verify --exclude-xattr com.apple.macl --exclude-xattr com.apple.provenance --overwrite never --target "$DEST" --json --verbose=2 | jq -nr "$watch") &&
+         [[ "$ALL" == yes && "$(drive)" == "$DRIVE" && ! -e "$FINAL" && ! -L "$FINAL" ]] && mv -n "$DEST" "$FINAL" && [[ -d "$FINAL" && ! -e "$DEST" ]] && DONE=yes
      fi
    fi
    echo "Restored and verified: ${DONE:-NO}"
-   [[ -z "$DONE" ]] || { echo "Your files are in /Volumes/$TO/Restored-${DEST##*/Unfinished-}"; echo "This backup is marked: ${LINE##*  }"; }
+   [[ -z "$DONE" ]] || { echo "Your files are in $FINAL"; echo "This backup is marked: ${LINE##*  }"; }
    ```
 
    - `The server's identity or a password is not verified`: nothing was restored. Start again at point 3.
    - `The list doesn't show exactly one backup with the ID`: nothing was restored. Paste the block again and type at least eight characters of an ID from the list.
-   - `Not an encrypted external drive`: nothing was restored. Compare the name with the one in Finder, and check in Disk Utility that the drive is external, connected, unlocked and APFS (Encrypted). Then paste the block again.
+   - `Not an encrypted external drive`: nothing was restored. Compare the name with the one in Finder, and check in Disk Utility that the drive is external, connected, unlocked and APFS (Encrypted). If it was encrypted only just now, wait until macOS has finished that. Then paste the block again.
    - `This is the drive you back up`: nothing was restored. Use a different drive. This Mac can only tell if it still has its records. Otherwise make sure yourself before you type `RESTORE`.
    - `This drive could not be tested`: nothing was restored. Read the message above it. Check that the drive isn't full or read-only, or use another one.
    - `This backup needs a case-sensitive drive`: nothing was restored. [Erase an empty drive](README.md#erase-a-drive-and-encrypt-it) as **APFS (Case-sensitive, Encrypted)** and use that one.
    - `Restored and verified: NO` after files were restored: don't rely on that folder. Its name starts with `Unfinished-`. Read the message above it, check that the drive is still connected and paste the block again. It makes a new folder.
+   - `Left out, because something else was in its place`: another app wrote into the folder while it was filled. Quit all other apps and paste the block again.
 
-7. After `Restored and verified: yes`, open the folder shown below it. That line only means that everything in this backup was restored. If the last line isn't `This backup is marked: complete`, files may be missing: see [Incomplete backups](#incomplete-backups). It also doesn't mean that this is your last backup. Compare its date and ID with your paper record. Then leave the clean shell, which forgets the passwords, and close the Terminal window.
+7. After `Restored and verified: yes`, open the folder shown below it. That line only means that everything in this backup was restored. A link in there can still open an original, see [Links](#links). If the last line isn't `This backup is marked: complete`, files may be missing: see [Incomplete backups](#incomplete-backups). It also doesn't mean that this is your last backup. Compare its date and ID with your paper record. Then leave the clean shell, which forgets the passwords, and close the Terminal window.
 
    ```sh
    exit

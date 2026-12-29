@@ -1,6 +1,7 @@
 """Fast tests for conditions that depend on timing, or that a test server can't produce."""
 import contextlib
 import copy
+import datetime
 import hashlib
 import io
 import itertools
@@ -17,7 +18,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixture import APPLE_CONNECTIONS, Drives, b, companion
+from fixture import APPLE_CONNECTIONS, NO_FORK, Drives, b, companion, tag_list
 import model
 
 
@@ -47,7 +48,7 @@ class Backup(unittest.TestCase):
                                         total_bytes_processed=1, data_added=1), {})
         box.snapshots.side_effect = [rows(*group) for group in listings]
         box.visible.return_value = checked
-        box.not_stored.return_value = dict.fromkeys(changed, "changed")
+        box.not_stored.return_value = dict.fromkeys(changed, "changed"), datetime.datetime.now()
         with patch.object(b, "proven_state", return_value=(state, copy.deepcopy(state))), \
              patch.object(b, "save"), patch.object(b, "report_unread"), patch.object(b, "left_out", return_value=[]), \
              patch.object(b, "inspect_volume", return_value="drive"), patch.object(b, "stay_awake"), \
@@ -206,16 +207,31 @@ class Comparison(unittest.TestCase):
             self.assertEqual(missing(), (set(), 1))
             self.assertEqual(missing(top=False), ({".Trashes"}, 1))
             self.assertEqual(missing(foreign=False), ({"._text"}, 0))
-            for fine in (companion((9, b"tags")), companion((2, b"")), companion((2, b"fork"), (9, b"tags"))):
+            macos = tag_list(com__apple__quarantine=b"0081;", com__apple__provenance=b"x")
+            for fine in (companion((9, bytes(32))), companion((9, bytes(40))), companion((2, b"")), companion((2, NO_FORK), (9, tag_list())), companion((9, macos))):
                 (one / "._text").write_bytes(fine)
                 self.assertEqual(missing(), (set(), 1), fine)
             # Whatever isn't exactly such a file could be a person's own, or hold something else as well.
             good = companion()
             for own in (b"", b"my own notes", b"\0\5\x16\7", b"\0\5\x16\7 tags", good + b"x", good[:-1], good[:26], good[:30], companion(magic=0x00051600),
                         companion(version=0x00010000), companion(count=0), companion(count=1), companion(count=3), companion(shift=1), companion(shift=2 ** 31),
-                        companion((3, b"x")), companion((9, b"x"), (9, b"y")), companion((9, b"x"), (2, b"y"), (3, b"z")), companion(more=b"secret")):
+                        companion((3, b"x")), companion((9, bytes(32)), (9, bytes(32))), companion((9, bytes(32)), (2, NO_FORK), (3, b"z")), companion(more=b"secret"),
+                        companion((9, b"x")), companion((9, bytes(31))), companion((9, bytes(32) + b"secret")), companion((9, lambda start: tag_list()(start)[:69])),
+                        companion((9, lambda start: tag_list(a=b"b")(start)[:-1])), companion((9, lambda start: tag_list(a=b"b")(start + 1))),
+                        companion((9, lambda start: tag_list(a=b"b")(start - 80))), companion((9, lambda start: tag_list()(start)[:68] + b"\0\1"))):
                 (one / "._text").write_bytes(own)
                 self.assertEqual(missing(), ({"._text"}, 0), own)
+            # Whatever macOS doesn't show together with the file is only here. So it must not be passed over.
+            finder, fork, odd = b"JPEGogle".ljust(32, b"\0"), b"\0\0\1\0" * 90, NO_FORK[:200] + b"mine" + NO_FORK[204:]
+            for body, needs in ((companion((9, tag_list(finder, note=b"mine")), (2, fork)), {"com.apple.FinderInfo": finder, "note": b"mine", "com.apple.ResourceFork": fork}),
+                                (companion((9, finder)), {"com.apple.FinderInfo": finder}), (companion((9, tag_list(note=b"mine")), (2, NO_FORK)), {"note": b"mine"}),
+                                (companion((9, tag_list(note=b"")), (2, NO_FORK)), {"note": b""}),
+                                *((companion((2, text)), {"com.apple.ResourceFork": text}) for text in (fork, NO_FORK[:-1], odd))):
+                (one / "._text").write_bytes(body)
+                for name in (None, *needs):
+                    for other in ({}, {name: b"else"} if name else {"more": b"else"}):
+                        with patch.object(b, "attributes", lambda path: dict({key: value for key, value in needs.items() if key != name}, **other)):
+                            self.assertEqual(missing(), ({"._text"}, 0) if name else (set(), 1), (body, name, other))
             (one / "._text").unlink()
             (one / "._text").symlink_to("text")
             self.assertEqual(missing(), ({"._text"}, 0))
@@ -335,7 +351,7 @@ class Connection(unittest.TestCase):
     def test_clipboard(self):
         """It is cleared however the password questions end."""
         for ending in (KeyboardInterrupt, EOFError, b.Stop("x")):
-            with patch.object(b, "check_tools"), patch.object(b, "check_versions"), \
+            with patch.object(b, "check_tools"), patch.object(b, "check_builds"), \
                  patch.object(b, "verified_key", return_value="k"), patch.object(b.subprocess, "run", return_value=Mock(stdout=b"")), \
                  patch.object(b, "ask_password", side_effect=["access", ending]), \
                  patch.object(b, "clear_clipboard") as clear, quiet(), self.assertRaises(BaseException):
