@@ -71,7 +71,7 @@ Do the steps in order and finish each one before starting the next. If you see s
 
    The answer must be exactly `install.sh: OK`. If it isn't, enter the value once more, in case of a typing mistake. If it still isn't, **install nothing**, delete this folder and ask whoever gave you the value.
 
-   Don't install without this check. This page shows no value, because someone who takes over the GitHub account could change the program and this page together. The value covers the whole folder: `install.sh` holds the SHA-256 of the program, of both tools and of these guides, and stops if any of them is different.
+   Don't install without this check. This page shows no value, because someone who takes over the GitHub account could change the program and this page together. The value covers the whole folder: `install.sh` holds the SHA-256 of both tools and of every other file here. It stops if one of them is different, or if the folder holds anything else.
 
 6. Install. Type your Mac login password when asked. Nothing appears as you type.
 
@@ -282,7 +282,7 @@ A backup counts only once you have restored it. Until the end of this step, don'
    - Copy the line below that message into your paper record. After a loss, it tells you which folder to use.
    - Save the value after `Contents SHA-256`, including the `2-` in front, where you save your inventory values, next to the folder's name. If a later comparison shows the same value, the names, contents and tags of all files in this folder are what they are today. It says nothing about dates.
    - If it says `DIFFERENT` or `CHANGED DURING THE COMPARISON`, see [The copy is different](RECOVERY.md#the-copy-is-different). If it stops before comparing, see [Not an offline copy](RECOVERY.md#not-an-offline-copy).
-   - Then open some files of every kind in the folder on your own drive, and a photo library if you have one. Don't open those on `Second Copy`: some apps change a file when they open it.
+   - Then open some files of every kind on the drive you back up, and a photo library if you have one. They are the same as those in the copy. Don't open any on `Second Copy`: some apps change a file when they open it.
 6. If your own drive was already encrypted before you started, give it the new password now. In Disk Utility, click its name and choose **File > Change Password**. Enter the old password, then **Drive** from Sheet 1, exactly as written. Eject the drive, connect it again and unlock it from paper. If that fails, your files are safe on `Second Copy` and at Hetzner.
 7. Wait until the next day. In Hetzner Console under **Snapshots**, check that an automatic snapshot exists. Then rehearse the worst case, in which someone deleted the backup. This is only practice, so leave automatic snapshots on.
 
@@ -381,7 +381,7 @@ Whoever renews the only offline copy has to connect it, and for that time nothin
 
 Do this once after step 8, and then every year. It shows whether you could start again from nothing.
 
-1. Take another Mac that you trust, with FileVault on, and only what is in **one** of your two hiding places, `Second Copy`, `Records` and the last inventory value. Don't look at anything else.
+1. Take another Mac that you trust, with FileVault on, and only these: Sheet 1 and Sheet 2 from **one** of your two buildings, `Second Copy`, `Records` and the last inventory value. Don't look at anything else, as if it were gone.
 2. Install rrbackup there with the folder on `Second Copy` and the SHA-256 on Sheet 2, as in [step 2](#step-2-install-rrbackup).
 3. Do [Verified recovery](RECOVERY.md#verified-recovery). At `Path to restore`, type one small folder. As the drive to restore to, type `THIS MAC`. At the last question press Return. **Don't type `ADOPT`,** because the backup stays with your own Mac.
 4. Open the restored files. If anything was missing, unreadable or unclear, correct it now, on both copies of the sheets.
