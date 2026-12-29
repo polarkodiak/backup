@@ -954,7 +954,7 @@ def everything_lost(c):
     zsh = Terminal([shutil.which("zsh"), "-f", "-i"], c.env())
     files = line.split(" files")[0].split()[-1].replace(",", "")
     answers = ("Second Copy: ", name), ("New drive: ", c.source.name)
-    zsh.paste(command, *answers, result=f"NO DIFFERENCE in {files} files. Tags and dates were not compared.")
+    zsh.paste(command, *answers, result=f"NO DIFFERENCE in {files} files. Tags, dates and ")
     (c.source / "Trips/Day One.txt").rename(c.source / "aside")
     zsh.paste(command, *answers, result="Missing or different: Trips/Day One.txt")
     zsh.expect(f"NOT THE SAME. {int(files) - 1} files are the same, 1 items are missing or different.")

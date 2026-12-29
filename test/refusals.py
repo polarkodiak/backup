@@ -310,6 +310,20 @@ def backing_up():
             w.patches.close()
             assert (code, "BACKUP COMPLETE" in output, "INCOMPLETE. " in output) == ((3, False, True) if found else (0, True, False)), (found, output)
             assert w.online.note(w.online.ever[-1])[1] == (1 if found else 0) and (not found or found in (w.mac.root / "unread.txt").read_text()), output
+    with case() as w:  # What restic couldn't read keeps restic's reason, although it isn't in the backup.
+        w.unreadable = {"two.txt"}
+        output, code, _ = w.command(w.mac, "backup", value=w.mac.values[-1])
+        assert code == 3 and (w.mac.root / "unread.txt").read_text() == f"{w.source}/two.txt\tdenied\n", output
+        w.unreadable = set()
+    with case() as w:  # Older records that can't be read are named, in every command that looks at them, and nothing else is.
+        output = w.command(w.mac, "check", value=w.mac.values[-1])[0]
+        assert "NOTE" not in output and "FULL CHECK COMPLETE" in output, output
+        aside = w.mac.root.with_name("rrbackup-old-2026-12-24-120000")
+        aside.mkdir()
+        (aside / "state.json").write_text("{")
+        for text in ("check", "backup"):
+            output = w.command(w.mac, text, value=w.mac.values[-1])[0]
+            assert f"NOTE: these older records can't be read, so they can't show whether a backup is missing:\n  {aside}/state.json\n" in output, output
     with case() as w, patch.object(w, "listing", lambda args: (0, b"{\n", b"")):
         w.stops("backup", "Could not compare the new backup with the drive", unchanged=False)
     with case() as w:  # Even the note itself must be stored without errors.
@@ -690,6 +704,20 @@ def comparing():
             compare(one, two, status=1)
         for wrong in ("Photos/nope", "Photos/two.txt", "/nope"):
             compare(wrong, "Spare", "There is no folder", status=1, offline=False)
+        # Another folder with the same name, whose files even have the same dates. And a difference that is found twice in a row.
+        real = b.differences
+
+        def exchanged(one, two, *args):
+            Path(two).rename(w.spare / "Away")
+            shutil.copytree(w.spare / "Away", two)
+            return real(one, two, *args)
+        same = SimpleNamespace(folders={}, left_out=[], recent=[], ahead=set())
+        with patch.object(b, "picture", lambda *args: same), patch.object(b, "differences", exchanged):
+            compare("Photos", "Spare/Restored-x", "CHANGED DURING THE COMPARISON", f"  {copy}\n", status=1, offline=False)
+        shutil.rmtree(copy)
+        (w.spare / "Away").rename(copy)
+        with patch.object(b, "differences", lambda *args: iter([("can't be read", w.source / "a")] * 2 + [("can't be read", w.source / "b")])):
+            compare("Photos", "Spare/Restored-x", "Found 2 difference(s)", status=3, offline=False)
         (w.spare / "link").symlink_to("Restored-x")
         compare("Photos", "Spare/link", "There is no folder", status=1, offline=False)
         compare("Nowhere", "Spare", "No drive named", status=1, offline=False)

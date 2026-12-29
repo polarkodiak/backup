@@ -73,7 +73,8 @@ NO_ANSWER = "macOS doesn't say everything that rrbackup has to know about the co
 NOT_OFFLINE = "See 'Not an offline copy' in RECOVERY.md."
 NO_DEVICE = "macOS doesn't say which device holds this drive. " + NOT_OFFLINE
 # The names that macOS has for the ways to connect a real drive. It has others for a disk image or a virtual disk.
-CONNECTIONS = ("USB", "PCI-Express", "PCI", "SATA", "ATA", "SAS", "SCSI", "FireWire", "Fibre Channel", "Secure Digital", "Apple Fabric")
+CONNECTIONS = ("USB", "PCI-Express", "PCI", "SATA", "ATA", "SAS", "SCSI Parallel Interface", "FireWire",
+               "Fibre Channel Interface", "Secure Digital", "Apple Fabric")
 CHANGED = "Other backups appeared or disappeared online meanwhile. To see them: rrbackup list"
 MINIMUM = {"restic": (0, 20, 0), "rclone": (1, 76, 1)}
 # No i, l, o or u, so a handwritten password can't be misread.

@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import docs
-from fixture import Drives, Terminal, b
+from fixture import APPLE_CONNECTIONS, Drives, Terminal, b
 from scenarios import MacVolumes, attribute
 
 if sys.platform != "darwin" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
@@ -62,15 +62,20 @@ def installed():
     print("PASS installation and its protection")
 
 
+def only_commands(body):
+    """A block without its texts. But a command can be inside quotation marks too, as in "$(ssh-keygen ...)"."""
+    return re.sub(r'"([^"\n]*)"', lambda text: " ".join(re.findall(r"(?:\$\(|\|).*", text[1])), re.sub(r"'[^']*'", "", body))
+
+
 def own_programs():
     """Every program that the guides use is part of macOS itself. python3 and git are not: until someone installs Apple's
     command line tools, those files only open a window that offers to install them. The installer needs python3 and asks."""
     used = set()
     for page in Path(__file__).resolve().parents[1].glob("*/*.md"):
         for _, body in docs.blocks(page.read_text()):
-            used |= {word for word in re.findall(r"[a-z][a-z0-9_-]+", re.sub(r"'[^']*'", "", body))
+            used |= {word for word in re.findall(r"[a-z][a-z0-9_-]+", only_commands(body))
                      if any((Path(folder) / word).is_file() for folder in ("/bin", "/usr/bin", "/sbin", "/usr/sbin"))}
-    assert {"cmp", "find", "shasum", "jq", "plutil", "diskutil", "ssh-keyscan", "ssh-keygen", "fdesetup", "mktemp"} <= used, used
+    assert {"cmp", "find", "shasum", "jq", "plutil", "diskutil", "ssh-keyscan", "ssh-keygen", "fdesetup", "mktemp", "cut", "od"} <= used, used
     for name in sorted(used - {"xcode-select"}):  # This one is there to install the others.
         path = next(Path(folder) / name for folder in ("/bin", "/usr/bin", "/sbin", "/usr/sbin") if (Path(folder) / name).is_file())
         opened = subprocess.run(["otool", "-L", str(path)], capture_output=True, text=True).stdout
@@ -168,7 +173,7 @@ def answers():
     header = Path(shell("xcrun --show-sdk-path").strip()) / "System/Library/Frameworks/IOKit.framework/Headers/storage/IOStorageProtocolCharacteristics.h"
     names = set(re.findall(r'#define kIOPropertyPhysicalInterconnectType\w+\s+"([^"]+)"', header.read_text(errors="replace")))
     print("Apple's names for how a drive is connected:", sorted(names))
-    assert set(b.CONNECTIONS) <= names and names - set(b.CONNECTIONS) <= {"ATAPI", "Virtual Interface"}, names
+    assert names - {"Physical Interconnect"} == APPLE_CONNECTIONS, names  # That one is the name of the property.
     with tempfile.TemporaryDirectory() as folder:
         volumes, like = MacVolumes(Path(folder).resolve()), Drives()
         try:

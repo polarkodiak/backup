@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fixture import Drives, b, companion
+from fixture import APPLE_CONNECTIONS, Drives, b, companion
 import model
 
 
@@ -245,6 +245,21 @@ class Comparison(unittest.TestCase):
                       dict(ParentWholeDisk=None), dict(ParentWholeDisk=""), dict(BusProtocol="", VirtualOrPhysical="Unknown")):
             with self.assertRaises(b.Stop, msg=facts):
                 held("Same", **facts)
+
+    def test_connections(self):
+        """Only a disk image or virtual disk, and a CD drive, are no real drives."""
+        self.assertEqual(set(b.CONNECTIONS), APPLE_CONNECTIONS - {"Virtual Interface", "ATAPI"})
+
+    def test_only_files_are_read(self):
+        """Something else can take the place of a file after the program has looked at it. Reading a pipe would never end."""
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "file").write_text("1")
+            os.mkfifo(folder + "/pipe")
+            os.symlink("file", folder + "/link")
+            for name in ("pipe", "link", "", "gone"):
+                self.assertRaises(OSError, b.opened, Path(folder) / name)
+            with b.opened(Path(folder) / "file") as handle:
+                self.assertEqual(handle.read(), b"1")
 
     def test_what_changes_counts(self):
         """A picture of a folder is another one after any change that a comparison looks at, and only then."""

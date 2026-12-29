@@ -12,7 +12,7 @@ concurrency:
 jobs:
   mac:
     runs-on: macos-26
-    timeout-minutes: 60
+    timeout-minutes: 75
     env:
       PYTHONDONTWRITEBYTECODE: 1
     steps:
@@ -47,6 +47,10 @@ jobs:
         run: |
           sh install.sh --save-downloads
           sh install.sh --check
+      - name: Look up known weaknesses of the installed restic and rclone
+        if: ${{ !cancelled() }}
+        working-directory: ${{ runner.temp }}/copy
+        run: /usr/bin/python3 test/advisories.py
       - name: Test the installed program, drives and updates
         if: ${{ !cancelled() }}
         working-directory: ${{ runner.temp }}/copy

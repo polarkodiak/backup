@@ -185,6 +185,11 @@ class Relay:
                 side.shutdown(socket.SHUT_RDWR)
 
 
+# Every name in Apple's own header for how a device is connected. mac.py compares this with the header.
+APPLE_CONNECTIONS = {"ATA", "ATAPI", "Apple Fabric", "Fibre Channel Interface", "FireWire", "PCI", "PCI-Express", "SAS", "SATA", "SCSI Parallel Interface",
+                     "Secure Digital", "USB", "Virtual Interface"}
+
+
 class Drives:
     """What macOS says about drives. mac.py compares these answers with those of a real Mac. Each drive is on a device of its own,
     unless a test puts it on another one's."""

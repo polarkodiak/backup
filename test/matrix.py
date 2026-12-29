@@ -448,6 +448,7 @@ CLAIMS = {
     "It means that every file was the same as on your drive when they were compared": "meanwhile.verified",
     "It means that the new drive had everything that was in this folder": "meanwhile.the_same",
     "everything was stored as it was on the drive at the end of the backup": "meanwhile.backed_up",
+    "For a file it compares name, kind, size and both dates": "refusals.backing_up",
     "means that something was written, added, moved or deleted": "meanwhile.the_same",
     "nobody can read them without Sheet 1": OUTSIDE + "the passwords of the backup are only there",
     "It shows whether you could start again from nothing": OUTSIDE + "a person tries it",
