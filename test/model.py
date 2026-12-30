@@ -314,7 +314,7 @@ class World:
         if command == "find":
             return self.search(args[args.index("--") + 1:])
         if command == "ls":
-            return self.listing([arg for arg in args if not arg.startswith("--")], "--recursive" in args)
+            return self.listing([arg for arg in args if not arg.startswith("--")], "--recursive" in args, "--long" in args)
         assert command == "restore", command
         return self.bring_back(args)
 
@@ -358,12 +358,17 @@ class World:
                 groups.append(dict(snapshot=sid, matches=found))
         return 0, json.dumps(groups).encode(), b""
 
-    def listing(self, args, all_below=False):
+    def listing(self, args, all_below=False, long=False):
         sid, places = args[0], args[1:]
-        lines = [json.dumps(dict(struct_type="snapshot", message_type="snapshot", id=sid))]
+        lines = [f"snapshot {sid[:8]} of [somewhere] at 2026-12-25 12:00:00 +0000 UTC by someone@rrbackup filtered by []:" if long else
+                 json.dumps(dict(struct_type="snapshot", message_type="snapshot", id=sid))]
         for path, (kind, body, *_) in self.online.rows[sid]["files"].items():
             if not places or any(path == place or path.rsplit("/", 1)[0] == place or all_below and path.startswith(place + "/") for place in places):
                 modified, changed = self.online.rows[sid]["dates"][path]
+                if long:  # Without quotation marks, whatever is in the name. Only here restic says where a link leads.
+                    lines.append(f"{dict(link='Lrwxr-xr-x', dir='drwxr-xr-x').get(kind, '-rw-r--r--')}   501    20 {len(body) if kind == 'file' else 0:6} "
+                                 f"2026-12-25 12:00:00 {path}" + f" -> {body[:-1] if body.endswith(chr(10)) else body}" * (kind == "link"))
+                    continue
                 item = dict(struct_type="node", message_type="node", path=path, name=path.rsplit("/", 1)[1], type={"link": "symlink"}.get(kind, kind),
                             mtime=date(modified), atime=date(modified), ctime=date(changed))
                 lines.append(json.dumps(dict(item, size=len(body)) if kind == "file" else item))

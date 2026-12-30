@@ -22,7 +22,7 @@ DANGER = re.compile(
     r"|renam\w*|replac\w*|trash|throw|sell|reset|wipe\w*|remov(?:e|es|ing)\b|overwrit\w*|rm |mv |disable|switch\w* off)", re.I)
 NEGATED = re.compile(r"\b(never|don't|doesn't|can't|not|nothing|nobody|no|without|none)\b[^.;:]*$", re.I)
 COMMAND = re.compile(r"\b(?:[Rr]un|[Uu]se|with|[Tt]hen) `rrbackup ([a-z]+(?: --[a-z-]+)*)`|^RUN rrbackup ([a-z]+(?: --[a-z-]+)*)")
-LINK = re.compile(r"\]\((README\.md|RECOVERY\.md)?#([a-z0-9-]+)\)")
+LINK = re.compile(r"\]\((README\.md|RECOVERY\.md|BY-HAND\.md)?#([a-z0-9-]+)\)")
 
 
 class Wrong(Exception):
@@ -640,7 +640,7 @@ def without_rrbackup(p):
     name, login = ("Main", "main login") if main else ("Access", "login")
     needed = not p.readable("drive") and not p.readable("Second Copy")
     if main and "SSH keys" in p.traces:  # The block shows them. Then the page says what to do before anything else.
-        words = " ".join(line for point in p.guide["RECOVERY.md"]["restore-without-rrbackup"] if point["number"] == 4 for line in point["text"])
+        words = " ".join(line for point in p.guide["BY-HAND.md"]["step-3-open-your-backup"] for line in point["text"])
         if re.search(r"turn off \*\*SSH Support.* again, ask Hetzner to remove the folder `.ssh`, and wait", words):
             p.traces -= {"SSH keys", "an open connection"}
     if before and needed and not (main or p.everyday and p.opens["login"] != "interim"):
@@ -974,7 +974,16 @@ MEANINGS = [
     (r"^Do \[Make a new password without rrbackup\]", None, "go"), (r"^Do points 7 and 8 of \[Lock someone out\]", None, "go"),
     (r"^Turn on \*\*SSH Support.*, but \*\*only for the Storage Box itself", None, open_storage(False)),
     (r"^Go back to point 1 of \[Restore without|^As soon as your files are back, turn off|^When (you|your files).* (can|again).*do the rest of", None, "see"),
-    (r"^See \[Server identity\]|^Compare dates and IDs with your|^RUN read -r \"SID|^\[Erase an empty drive\].*Case-sensitive", None, "see"),
+    # Without rrbackup. BY-HAND.md is one path from top to bottom, and by_hand_paths follows it.
+    (r"^If rrbackup is not installed on this Mac, do \[step 1\]|^Do \[step [37]\]\(BY-HAND|^Open a new Terminal window and paste the first block in \[step 2\]\(BY-HAND", None, "see"),
+    (r"^RUN (get_tools|new_password|box|set_up|choose|upload|finish|check_all|find_files|compare_both)\(\) \{|^RUN read -r \"SID", None, "see"),
+    (r"^So you can \[change between the two\]|^By hand, \[you do those checks\]|^\[Step 3\]\(README\.md.* has a table|^Do \[step [145]\]\(README", None, "see"),
+    (r"^If it tells you to move to a new drive, compare the two with the block|^If your own drive was already .* as in point 6 of|^Do points 9 and 10 of \[step 8\]|^Then eject and unplug `Second Copy`", None, "see"),
+    (r"^Then rehearse the worst case|^Restore it to a spare drive, \[erased|^\| Every year \| Rehearse a loss\. On another|^Use an additional drive, \[erased|^If anything looks wrong, delete nothing", None, "see"),
+    (r"^See \[(Server identity|SSH keys|Files could not be read)\]|^Only if \[Get a safe login\]|^\[Erase an empty drive\].*Case-sensitive|^After a restart, begin with step 3", None, "see"),
+    (r"^`Complete: yes` means|^If far more are changed than you changed|^\*\*If they are different, stop\*\* and|^If you won't do another step now, type `exit`|^If the same part fails again, see", None, "see"),
+    (r"^Compare with your paper record: a line|^(Eject|Unplug) `Second Copy`( and keep it|, connect it again)|^For any other file, keep everything|^Then close the Terminal window and eject", None, "see"),
+    (r"^If you need it one day, see \[Restore from Second|^\*\*To rrbackup on any other Mac|^After that, \[save your inventory\]", None, "see"),
     (r"^This removes the program|^RUN sudo rm -rf /Library|^Remove the records only if|^First open your files on another|^RUN rm -rf ~/.rrbackup", None, "see"),
     (r"^\| `(What setup created online|This backup is from a case|is complete was changed|Operation not permitted|An access control list|These backups were made from|only in the copy|The drive changed)", None, "see"),
 ]
@@ -1102,10 +1111,75 @@ def every_instruction(pages):
                         raise SystemExit(f"{folder}/{page}, {name}: this sentence {problem}")
 
 
+# What each block of BY-HAND.md may use although no block before it in the same path has made it. FOUND belongs to a point that
+# someone skips who restores everything.
+UNMADE = {"FOUND", "FOUNDIN"}
+# What the points of step 8 in the guide are about to which this page sends someone.
+NUMBERS = {6: "If your own drive was already encrypted", 9: "Put each sheet in its own envelope", 10: "If you moved your files to a new drive in step 4"}
+# The rows of its first table, with every order of steps that the row describes.
+PATHS = {"Set up a backup from the beginning": ("1 to 9, in this order", [range(1, 10)]), "Back up again": ("3, then 5", [(3, 5)]), "Check all stored data": ("3, then 6", [(3, 6)]),
+         "Get files back": ("3, then 7. On another Mac, do step 1 first.", [(3, 7), (1, 3, 7)]), "Renew your offline copy, `Second Copy`": ("3, then 7 and 8", [(3, 7, 8)])}
+
+
+def by_hand_paths(text, readme):
+    """Whoever follows a row of the table has everything that a block needs from the blocks before it. A new Terminal window, and the
+    clean shell of step 3, know nothing of what was before."""
+    table = dict(re.findall(r"(?m)^\| (?!What you want|---)(.+?) \| (.+?) \|$", text.partition("\n## ")[0]))
+    assert table == {name: order for name, (order, _) in PATHS.items()}, table
+    steps = {int(title[5]): lines for title, lines in sections(text).items() if re.match(r"step-\d-", title)}
+    assert list(steps) == list(range(1, 10)), list(steps)
+    function = r"(?ms)^( *)([a-z_]+)\(\) *\{(?: ([^\n]*)\}$|\n(.*?)^\1\}$)"
+
+    def blocks(number):
+        """The blocks of a step, each with whether it begins in a new shell."""
+        parts = re.split(r"(?ms)^ *```z?sh\n(.*?)^ *```$", "\n".join(steps[number]))
+        return [(re.sub(r"(?m)^ *#.*$", "", body), "a new Terminal window" in before) for before, body in zip(parts[::2], parts[1::2])]
+    everything = "\n".join(body for number in steps for body, _ in blocks(number))
+    functions = {name for _, name, *_ in re.findall(function, everything)}
+
+    eighth = {point["number"]: point["text"][0] for point in outline(sections(readme)["step-8-prove-that-you-can-restore"])}
+    assert all(eighth[number].startswith(words) for number, words in NUMBERS.items()) and max(eighth) == 10, eighth
+    # Its last step names other ways, for every week, month and year.
+    regular = [tuple(map(int, re.findall(r"\d", found))) for found in re.findall(r"[Dd]o steps (\d(?:(?:, | and )\d)*)", "\n".join(steps[9]))]
+    assert {(3, 5), (1, 3, 7), (3, 5, 6, 7, 8)} <= set(regular) or {(3, 5), (1, 3, 7), (3, 6), (3, 5, 7, 8)} <= set(regular), regular
+    given = {"HOME", "TERM", "LANG", "PATH", "TZ"}
+
+    def sets(code):
+        return set(re.findall(r"(?<![\w$#{-])([A-Z]+[0-9]?)(?==|\?|\+=| in )", code)) - given
+
+    def uses(code):
+        called = {word for word in functions if re.search(rf"(?m)(?:^|[;({{!|&]|\$\(|\b(?:then|else|if|do|while|elif)\b) *{word}(?=[ ;)\n|])", code)}
+        return called | set(re.findall(r"\$\{*#?([A-Z]+[0-9]?)\b", code)) - given
+    assert len(functions) > 15 and {"box", "list", "drive", "pick", "ask"} < functions and {"READY", "WRITE", "LIST", "MADE", "CHOSEN", "SHOW"} < sets(everything), functions
+    count = 0
+    for name, (_, orders) in {**PATHS, "Step 9": ("", regular)}.items():
+        for order in orders:
+            there, bodies = set(), {}
+            for number in order:
+                for body, new in blocks(number):
+                    if new or body.lstrip().startswith("env -i "):
+                        there, bodies = set(), {}
+                    bodies.update({name: one or more for _, name, one, more in re.findall(function, body)})
+                    # What stands in a function is needed, and made, when that runs.
+                    outside = re.sub(function, "", body)
+                    needed, looked = uses(outside), set()
+                    there |= sets(outside)
+                    while needed & bodies.keys() - looked:
+                        part = (needed & bodies.keys() - looked).pop()
+                        looked.add(part)
+                        needed |= uses(bodies[part])
+                        there |= sets(bodies[part])
+                    missing = needed - bodies.keys() - there - UNMADE
+                    assert not missing, f"{name}: a block of step {number} needs {sorted(missing)}, which nothing before it has made"
+                    count += 1
+    return count
+
+
 def main():
     pages = {(folder, name): {title: outline(lines) for title, lines in sections((ROOT / folder / name).read_text()).items()}
-             for folder in ("hetzner", "hostbrr") for name in ("README.md", "RECOVERY.md")}
+             for folder in ("hetzner", "hostbrr") for name in ("README.md", "RECOVERY.md", "BY-HAND.md")}
     every_instruction(pages)
+    ordered = sum(by_hand_paths(*((ROOT / folder / name).read_text() for name in ("BY-HAND.md", "README.md"))) for folder in ("hetzner", "hostbrr"))
     unused = [words for words, *_ in MEANINGS if words not in USED]
     assert not unused, f"No sentence in the guides fits these any more: {unused}"
     played, kinds = 0, {}
@@ -1125,7 +1199,7 @@ def main():
     if kinds:
         sys.exit(f"The guides go wrong in {len(kinds)} ways")
     if not sys.argv[1:]:
-        print(f"PASS guides: {played:,} stories of loss and theft, followed step by step to the end")
+        print(f"PASS guides: {played:,} stories of loss and theft, followed step by step to the end, and {ordered} blocks in the order of BY-HAND.md")
 
 
 if __name__ == "__main__":

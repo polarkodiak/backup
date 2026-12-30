@@ -1,6 +1,6 @@
 # Get your files back from Hetzner
 
-Print this page and the [guide](README.md), and keep both with Sheet 2. This page refers to the sheets, passwords and steps in the guide.
+Print this page, the [guide](README.md) and [BY-HAND.md](BY-HAND.md), and keep all three with Sheet 2. This page refers to the sheets, passwords and steps in the guide.
 
 **In every case: erase nothing and delete nothing until your files are back and you have opened them.** That includes damaged drives, old copies, snapshots and the Mac itself.
 
@@ -606,169 +606,15 @@ Then continue as in point 5 of [Use a new Mac](#use-a-new-mac). It also looks at
 
 ## Restore without rrbackup
 
-Your backup uses standard formats. It can be opened with only [restic](https://restic.net/) and [rclone](https://rclone.org/), even if this repository no longer exists. Use this only if `rrbackup restore` can't be used.
+Your backup uses standard formats. It can be opened with only [restic](https://restic.net/) and [rclone](https://rclone.org/), even if this repository no longer exists. Use this only if `rrbackup restore` can't be used. [BY-HAND.md](BY-HAND.md) has every command for it.
 
 You need the paper sheets and an encrypted drive to restore to. In Disk Utility, check that it says APFS (Encrypted).
 
 **If you have done the first points of [Lock someone out](#lock-someone-out),** the storage can't be reached now. **Never turn on a login whose password someone else may know, not even for a short time.** They could delete the backup while you restore it. First do [Get a safe login](#get-a-safe-login).
 
-1. If rrbackup is not installed, download restic 0.20.0 and rclone 1.76.1 for Mac with Apple silicon from the websites above. They belong to this page, which knows them. If they no longer work on your Mac, take the newest versions and check them as those websites describe. Create a folder named `tools` in your home folder and put the two programs in it, named `restic` and `rclone`.
-2. Open Terminal and start a clean shell. It knows nothing from other programs, and it forgets everything when it ends.
-
-   ```sh
-   env -i HOME="$HOME" TERM="$TERM" LANG="$LANG" PATH="/Library/RRBackup/tools:$HOME/tools:/usr/bin:/bin:/usr/sbin:/sbin" zsh -f
-   ```
-
-3. Paste this whole block. Type the sub-account username, for example `u123456-sub1`. If [Get a safe login](#get-a-safe-login) sent you here, type the main username instead, such as `u123456`. At `New server identity`, only press Return, unless you are here because Hetzner has published a new one.
-
-   ```zsh
-   umask 077
-   export RCLONE_CONFIG=/dev/null RESTIC_PROGRESS_FPS=1 RESTIC_CACHE_DIR=$(mktemp -d)
-   PIN=SHA256:XqONwb1S0zuj5A1CDxpOSuD2hnAArV1A3wKY7Z3sdgM
-   VERIFIED= READY= KEYFILE=$(mktemp) ROLE=Access
-   read -r "LOGIN?Username: "
-   read -r "NEW?New server identity: "
-   known() { [[ "$(shasum -a 256 < "$(whence -p "$1")")" == "$2  -" ]]; }
-   TOOLS=CHECKED
-   { known restic 9263cc41641f056b32a09ac133974bed8359d3310d2f42f9e9e46b19760d80bf && known rclone 51a57a38e5f45fab1ab3e0b90f97674b3d66180719bc89018ace9b99d78761f5; } 2>/dev/null ||
-     read -r "TOOLS?This page doesn't know this restic or rclone. If you have checked both as in point 1, type CHECKED: "
-   if [[ "$TOOLS" != CHECKED ]]; then echo "Get the two programs as in point 1. Nothing was sent."
-   elif [[ "$LOGIN" =~ '^u[0-9]+(-sub[0-9]+)?$' && "$NEW" =~ '^(SHA256:[A-Za-z0-9+/]{43})?$' ]]; then
-     SERVER="$LOGIN.your-storagebox.de" PORT=23 PLACE=backup
-     [[ "$LOGIN" == *-sub* ]] || ROLE=Main PLACE=mac-drive/backup
-     ssh-keyscan -p "$PORT" -t ed25519 "$SERVER" > "$KEYFILE" 2>/dev/null
-     [[ -s "$KEYFILE" && "$(ssh-keygen -lf "$KEYFILE" | cut -d ' ' -f 2)" == "${NEW:-$PIN}" ]] && VERIFIED=yes
-   else echo "That is not a username or a server identity. Nothing was sent."
-   fi
-   echo "Server identity verified: ${VERIFIED:-NO, stop here}"
-   ```
-
-   Continue only after `Server identity verified: yes`. Otherwise no later block does anything. If it asks for `CHECKED`, type that only if you have downloaded newer versions and checked them yourself. Otherwise press Return and do point 1 again. See [Server identity](#server-identity).
-
-4. Paste this whole block. Type each password exactly as written on paper, with its capital letter and all hyphens. Each one is checked on this Mac first, so a password from the wrong line is refused before anything is sent. After the main username, it asks for **Main** instead of Access. Then it lists Hetzner's snapshots. Press Return for the backup as it is now. If that is gone or damaged, type the name of the newest snapshot from before the problem.
-
-   ```zsh
-   READY= KEYS=
-   ask() {
-     local p body sum one two letters=0123456789abcdefghjkmnpqrstvwxyz
-     while true; do
-       read -rs "p?$1 password: " || return 1
-       print >&2
-       body=${${p#${1}1-}//-/}
-       sum=$(print -rn -- "$1${body[1,54]}" | shasum -a 256)
-       (( one = 16#${sum[1,2]} % 32 + 1, two = 16#${sum[3,4]} % 32 + 1 ))
-       [[ "$p" =~ "^${1}1(-[0-9a-hjkmnp-tv-z]{4}){14}$" && "${body[55,56]}" == "${letters[one]}${letters[two]}" ]] && break
-       print "That is not the $1 password, or there is a typing mistake. Nothing was sent. Try again, or press Control-C." >&2
-     done
-     print -rn -- "$p" | rclone obscure -
-   }
-   if [[ -n "$VERIFIED" ]] && ACCESS=$(ask "$ROLE") && CRYPT=$(ask Crypt) && SALT=$(ask Salt) && [[ -n "$ACCESS" && -n "$CRYPT" && -n "$SALT" ]]; then
-     export RCLONE_CONFIG_STORAGE_TYPE=sftp RCLONE_CONFIG_STORAGE_HOST="$SERVER" RCLONE_CONFIG_STORAGE_PORT="$PORT"
-     export RCLONE_CONFIG_STORAGE_USER="$LOGIN" RCLONE_CONFIG_STORAGE_SHELL_TYPE=none RCLONE_CONFIG_STORAGE_CONNECTIONS=8
-     export RCLONE_CONFIG_STORAGE_HOST_KEY_ALGORITHMS=ssh-ed25519 RCLONE_CONFIG_STORAGE_KNOWN_HOSTS_FILE="$KEYFILE"
-     export RCLONE_CONFIG_SECRET_TYPE=crypt RCLONE_CONFIG_SECRET_REMOTE="storage:$PLACE"
-     export RCLONE_CONFIG_STORAGE_PASS="$ACCESS" RCLONE_CONFIG_SECRET_PASSWORD="$CRYPT" RCLONE_CONFIG_SECRET_PASSWORD2="$SALT"
-     READY=yes KEYS="can't be read"
-     names() { local all; all=$(rclone lsjson "storage:$1") && jq -cae 'if type == "array" and all(.[]; .Name | type == "string") then [.[].Name] else empty end' <<< "$all"; }
-     if FOUND=$(names ""); then
-       if ! jq -e 'index(".ssh")' <<< "$FOUND" > /dev/null; then KEYS=nothing
-       elif FOUND=$(names .ssh); then [[ "$FOUND" == "[]" ]] && KEYS=nothing || KEYS=$FOUND
-       fi
-     fi
-     print -r -- "In the folder for SSH keys: $KEYS"
-     if [[ "$ROLE" == Main ]]; then
-       ALL=$(names /home/.zfs/snapshot) && jq -r '.[] | select(test("^[A-Za-z0-9][A-Za-z0-9._:+-]*$"))' <<< "$ALL"
-       read -r "SNAPSHOT?Snapshot, or press Return for the backup as it is now: "
-       if [[ "$SNAPSHOT" =~ '^[A-Za-z0-9][A-Za-z0-9._:+-]*$' ]]; then RCLONE_CONFIG_SECRET_REMOTE="storage:/home/.zfs/snapshot/$SNAPSHOT/$PLACE"
-       elif [[ -n "$SNAPSHOT" ]]; then echo "That is not the name of a snapshot."; READY=
-       fi
-     fi
-   fi
-   echo "Passwords ready: ${READY:-NO, stop here}"
-   ```
-
-   Continue only after `Passwords ready: yes`. Otherwise paste this block again. If the line `In the folder for SSH keys` doesn't end with `nothing`, someone may be able to log in without a password. If [Get a safe login](#get-a-safe-login) sent you here, turn off **SSH Support** and **External Reachability** again, ask Hetzner to remove the folder `.ssh`, and wait for the answer before you go on.
-
-5. List the backups. restic asks for the Restic password.
-
-   ```zsh
-   LIST= SHOW='. as $all | .[] | select(.tags // [] | index("drive")) | .id as $id |
-     [$all[].tags // [] | sort | join(" ") | select(test("^of-" + $id + " status unread-[0-9]+$"))] as $notes |
-     "\(.time[:10]) \(.time[11:16])  \($id)  \(.paths[0])  " +
-     (if ($notes | length) != 1 then "NOT CONFIRMED" elif $notes[0] | endswith(" unread-0") then "complete" else "INCOMPLETE" end)'
-   [[ -n "$READY" ]] && LIST=$(restic -r rclone:secret:restic snapshots --no-lock --json) && jq -r "$SHOW" <<< "$LIST"
-   ```
-
-   Each line shows the date, the ID, the drive, and whether the backup is `complete`. `INCOMPLETE` means that some files could not be read, and `NOT CONFIRMED` that nobody knows. Compare dates and IDs with your paper record: a line for a newer backup may be missing here, if someone deleted it. If restic reports a login or a password that doesn't work, start again at point 4.
-
-6. Paste this block. Type the first eight characters of the ID, or all of it. Then type the name of the drive to restore to as it is, without quotation marks. Don't open the new folder before the end.
-
-   ```zsh
-   read -r "SID?Backup ID: "
-   read -r "TO?Drive to restore to: "
-   [[ "$SID" =~ '^[0-9a-f]{8,64}$' ]] || SID=
-   [[ "$TO" == *-????-????-????-????-* ]] && TO=
-   pick() { jq -r --arg id "$SID" '[.[] | select((.id | startswith($id)) and (.tags // [] | index("drive")))] | select(length == 1 and ($id | length) > 7)[0] | '"$1" <<< "$LIST"; }
-   about() { diskutil info -plist "/Volumes/$TO" | plutil -extract "$1" raw -o - - 2>/dev/null; }
-   drive() {
-     local id=$(about VolumeUUID) part=$(about DeviceIdentifier) all
-     [[ "/Volumes/$TO" -ef "$(about MountPoint)" && "$(about Internal) $(about FilesystemType) $(about FileVault)" == "false apfs true" ]] &&
-       all=$(diskutil apfs list -plist | plutil -convert json -o - -) &&
-       jq -e --arg id "$id" --arg part "$part" '[.Containers[].Volumes[] | select(.APFSVolumeUUID == $id or .DeviceIdentifier == $part)] | length == 1 and
-         (.[0] | .APFSVolumeUUID == $id and .DeviceIdentifier == $part and .Encryption == true and .FileVault == true and .Locked == false and .CryptoMigrationOn == false)' <<< "$all" > /dev/null &&
-       print -r -- "$id"
-   }
-   watch='reduce inputs as $it ({ends: 0, left: 0};
-     if $it.message_type == "status" then ("\r\($it.percent_done // 0 | . * 100 | floor)% " | stderr) as $_ | .
-     elif $it.message_type == "verbose_status" and $it.action != "restored" then .left += 1 |
-       if $it.item | endswith("/.DS_Store") then . else .bad = true | ("\nLeft out, because something else was in its place: \($it.item | tojson)\n" | stderr) as $_ | . end
-     elif $it.message_type == "summary" then .ends += 1 | .said = ($it.files_skipped // 0) | ("\rReading the restored files again.\n" | stderr) as $_ | .
-     else . end) | if .ends == 1 and .said == .left and .bad != true then "yes" else "no" end'
-   FULL=$(pick .id) FROM=$(pick '.paths[0]') NAME=$(pick '.time[:10] + "-" + .time[11:13] + .time[14:16] + "-" + .id[:8]')
-   CAPITALS=$(pick 'if .tags | index("case-sensitive") then "yes" else "no" end')
-   SURE= DONE= DRIVE=$(drive) LINE=
-   SOURCE=$(plutil -extract uuid raw -o - "$HOME/.rrbackup/state.json" 2>/dev/null)
-   if [[ -z "$READY" ]]; then echo "The server's identity or a password is not verified"
-   elif [[ -z "$FULL" || "$CAPITALS" != (yes|no) ]]; then echo "The list doesn't show exactly one backup with the ID: $SID"
-   elif (( ${#DRIVE} != 36 )); then echo "Not an encrypted external drive: $TO"
-   elif [[ "$DRIVE" == "$SOURCE" ]]; then echo "This is the drive you back up: $TO"
-   else
-     LINE=$(jq -r "$SHOW" <<< "$LIST" | grep -F "$FULL")
-     print -r -- "$LINE"
-     read -r "SURE?Restore this backup to $TO, ID $DRIVE. If your originals are not on that drive, type RESTORE: "
-   fi
-   if [[ "$SURE" == RESTORE && "$(drive)" == "$DRIVE" ]] && DEST=$(mktemp -d "/Volumes/$TO/Unfinished-$NAME-XXXXXX"); then
-     TEST=
-     if touch "$DEST/x"; then
-       [[ "$CAPITALS" == yes && -e "$DEST/X" ]] && TEST=capitals || TEST=fine
-       rm "$DEST/x" || TEST=
-     fi
-     if [[ "$TEST" == capitals ]]; then echo "This backup needs a case-sensitive drive"; rmdir "$DEST"
-     elif [[ "$TEST" != fine ]]; then echo "This drive could not be tested: $TO"
-     else
-       FINAL="/Volumes/$TO/Restored-${DEST##*/Unfinished-}"
-       ALL=$(setopt pipefail; restic -r rclone:secret:restic restore "$FULL:$FROM" --no-lock --verify --exclude-xattr com.apple.macl --exclude-xattr com.apple.provenance --overwrite never --target "$DEST" --json --verbose=2 | jq -nr "$watch") &&
-         [[ "$ALL" == yes && "$(drive)" == "$DRIVE" && ! -e "$FINAL" && ! -L "$FINAL" ]] && mv -n "$DEST" "$FINAL" && [[ -d "$FINAL" && ! -e "$DEST" ]] && DONE=yes
-     fi
-   fi
-   echo "Restored and verified: ${DONE:-NO}"
-   [[ -z "$DONE" ]] || { echo "Your files are in $FINAL"; echo "This backup is marked: ${LINE##*  }"; }
-   ```
-
-   - `The server's identity or a password is not verified`: nothing was restored. Start again at point 3.
-   - `The list doesn't show exactly one backup with the ID`: nothing was restored. Paste the block again and type at least eight characters of an ID from the list.
-   - `Not an encrypted external drive`: nothing was restored. Compare the name with the one in Finder, and check in Disk Utility that the drive is external, connected, unlocked and APFS (Encrypted). If it was encrypted only just now, wait until macOS has finished that. Then paste the block again.
-   - `This is the drive you back up`: nothing was restored. Use a different drive. This Mac can only tell if it still has its records. Otherwise make sure yourself before you type `RESTORE`.
-   - `This drive could not be tested`: nothing was restored. Read the message above it. Check that the drive isn't full or read-only, or use another one.
-   - `This backup needs a case-sensitive drive`: nothing was restored. [Erase an empty drive](README.md#erase-a-drive-and-encrypt-it) as **APFS (Case-sensitive, Encrypted)** and use that one.
-   - `Restored and verified: NO` after files were restored: don't rely on that folder. Its name starts with `Unfinished-`. Read the message above it, check that the drive is still connected and paste the block again. It makes a new folder.
-   - `Left out, because something else was in its place`: another app wrote into the folder while it was filled. Quit all other apps and paste the block again.
-
-7. After `Restored and verified: yes`, open the folder shown below it. That line only means that everything in this backup was restored. A link in there can still open an original, see [Links](#links). If the last line isn't `This backup is marked: complete`, files may be missing: see [Incomplete backups](#incomplete-backups). It also doesn't mean that this is your last backup. Compare its date and ID with your paper record. Then leave the clean shell, which forgets the passwords, and close the Terminal window.
-
-   ```sh
-   exit
-   ```
+1. If rrbackup is not installed on this Mac, do [step 1](BY-HAND.md#step-1-get-restic-and-rclone) of BY-HAND.md. It gets restic and rclone.
+2. Do [step 3](BY-HAND.md#step-3-open-your-backup) there. It checks the server and asks for the passwords.
+3. Do [step 7](BY-HAND.md#step-7-restore-files) there. It lists the backups and restores one.
 
 ### Get a safe login
 
@@ -785,38 +631,20 @@ Use this only after points 1 to 5 of [Lock someone out](#lock-someone-out), and 
 
 This makes login passwords of the same kind and strength as `rrbackup passwords`. Use it only if rrbackup can't be installed, on a Mac you trust, alone and not in view of a camera. The new password is only on the screen until you press Return, so write it down first.
 
-1. Open a new Terminal window and paste this whole block. It shows the new **Main** password.
+1. Open a new Terminal window and paste the first block in [step 2](BY-HAND.md#step-2-make-the-passwords-and-prepare-the-drives) of BY-HAND.md, the one that begins with `new_password`. It shows nothing yet. **Don't run the command that comes after it there,** because that one makes a whole new set.
+2. Run this. It shows the new **Main** password.
 
    ```zsh
-   new_password() {
-     emulate -L zsh
-     local letters=0123456789abcdefghjkmnpqrstvwxyz body= sum byte word one two
-     for byte in $(od -An -v -N 54 -tu1 /dev/urandom); do body+=${letters[byte % 32 + 1]}; done
-     sum=$(print -rn -- "$1$body" | shasum -a 256)
-     [[ "$sum" =~ '^[0-9a-f]{64} ' ]] && body+=${letters[16#${sum[1,2]} % 32 + 1]}${letters[16#${sum[3,4]} % 32 + 1]}
-     word="${1}1$(print -rn -- "$body" | sed 's/..../-&/g')"
-     if (( ${#body} != 56 || ${#word} != ${#1} + 71 )); then echo "This Mac could not make a password."; return 1; fi
-     while true; do
-       printf '\e[?1049h\e[H\e[2J'
-       print -r -- "$word"
-       read -rs "one?Copy it onto both copies of Sheet 2. Then press Return to erase it from the screen." || return 1
-       printf '\e[2J\e[?1049l'
-       read -rs "one?Type it from the first copy: " || return 1; echo
-       read -rs "two?Type it from the other copy: " || return 1; echo
-       if [[ "$one" == "$word" && "$two" == "$word" ]]; then echo "Both copies are right."; return; fi
-       read -rs "one?At least one copy is different. Press Return to see the password again." || return 1; echo
-     done
-   }
    new_password Main
    ```
 
-2. Wait for `Both copies are right`. Then run this for the new **Access** password and wait for the same answer:
+3. Wait for `Main: both copies are right`. Then run this for the new **Access** password:
 
    ```zsh
    new_password Access
    ```
 
-3. Close the Terminal window.
+4. Wait for `Access: both copies are right`. Then close the Terminal window.
 
 ## Remove rrbackup from a Mac
 

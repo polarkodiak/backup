@@ -598,6 +598,12 @@ def in_the_way(w):
     (w.source / "Trips/inside/deep.txt").write_text("deep")
     (w.source / "Trips/.DS_Store").write_text("how Finder shows it")
     (w.source / "out").symlink_to("../elsewhere")
+    (w.source / "Trips/odd\nname").symlink_to("two\nlines -> x")
+    (w.source / "Trips/odd").symlink_to("name")
+    (w.source / "Trips/end").symlink_to("break\n")
+    # In restic's list, the first of these two looks like the second would if it led to "y".
+    (w.source / "Trips/one").symlink_to("x -> y")
+    (w.source / "Trips/one -> x").symlink_to("z")
     (w.source / "Trips/up").symlink_to("../two.txt")
     (w.source / "Trips/original").symlink_to(w.source / "two.txt")
     w.command(w.mac, "backup", value=w.mac.values[-1])
@@ -613,12 +619,17 @@ def in_the_way(w):
         return act
     out = "was left out, because something else was in its place"
     changed, extra, other = "has another size or date than in the backup", "is not from the backup", "is another kind of item than in the backup"
+    leads = "leads somewhere else than in the backup"
     for before, act, path, wrong in (
             (True, put("two.txt"), "", {"/two.txt": out}), (True, put("two.txt", "two"), "/two.txt", {"/two.txt": out}), (True, put("empty", ""), "", {"/empty": out}),
             (True, put("link", "two.txt", "link"), "", {"/link": out}), (True, put("Trips/inside/deep.txt", "DEEP"), "/Trips", {"/Trips/inside/deep.txt": out}),
             (True, put("new"), "", {"/new": extra}), (True, put("Trips/new", kind="folder"), "/Trips/one.txt", {"/Trips/new": extra}),
             (False, put("two.txt", "TWO"), "", {"/two.txt": changed}), (False, put("two.txt", "longer"), "/two.txt", {"/two.txt": changed}),
             (False, put("empty", "x"), "", {"/empty": changed}), (False, put("link", "two.txt"), "", {"/link": other}), (False, put("two.txt", "x", "link"), "", {"/two.txt": other}),
+            (False, put("link", "empty", "link"), "", {"/link": leads}), (False, put("link", "two.txt ", "link"), "/link", {"/link": leads}),
+            (False, put("Trips/up", "two.txt", "link"), "/Trips", {"/Trips/up": leads}), (False, put("Trips/odd", "name\nmore", "link"), "", {"/Trips/odd": leads}),
+            (False, put("Trips/end", "break\n\n", "link"), "", {"/Trips/end": leads}), (False, put("Trips/one -> x", "y", "link"), "", {"/Trips/one": leads, "/Trips/one -> x": leads}),
+            (False, put("Trips/odd\nname", "two\nlines", "link"), "", {b.shown("/Trips/odd\nname"): leads}),
             (False, put("empty", kind="folder"), "", {"/empty": other}), (False, put("Trips/inside"), "", {"/Trips/inside": other, "/Trips/inside/deep.txt": "is missing"}),
             (False, lambda: (target() / "two.txt").unlink(), "", {"/two.txt": "is missing"}), (False, put("Trips/.DS_Store", "x", "link"), "", {"/Trips/.DS_Store": other}),
             (False, lambda: (target() / "Trips/one.txt").rename(target() / "one.txt"), "", {"/Trips/one.txt": "is missing", "/one.txt": extra})):

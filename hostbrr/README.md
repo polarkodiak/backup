@@ -6,6 +6,8 @@ This is the complete guide for a backup in a HostBrr Storagebox in the United St
 
 **Lost a file, a drive or your Mac? Go straight to [RECOVERY.md](RECOVERY.md).**
 
+**Do you want to do it by hand?** [BY-HAND.md](BY-HAND.md) has every command to set up, back up, check and restore with only restic and rclone, without rrbackup. It is the same backup, so you can change between the two at any time.
+
 Do the steps in order and finish each one before starting the next. If you see something different from what a step says, stop and look in [When something goes wrong](RECOVERY.md#when-something-goes-wrong).
 
 ## How your files are protected
@@ -302,7 +304,7 @@ A backup counts only once you have restored it. Until the end of this step, don'
    - Keep the two copies of each sheet in two different buildings.
    - Keep Sheet 1 and Sheet 2 apart.
    - **Never keep Sheet 1 with a drive.** It unlocks the drives, so whoever finds both can read your files.
-   - Add a printout of [RECOVERY.md](RECOVERY.md) and of this page to each copy of Sheet 2.
+   - Add a printout of [RECOVERY.md](RECOVERY.md), of [BY-HAND.md](BY-HAND.md) and of this page to each copy of Sheet 2.
 10. If you moved your files to a new drive in step 4, the old drive still holds them. Unless it was encrypted, anyone who finds it can read them. Lock it away as an extra copy. Erasing it later doesn't reliably remove every trace, so never sell it or give it away.
 
 You are done.
@@ -373,7 +375,7 @@ Whoever renews the only offline copy has to connect it, and for that time nothin
 
 Do this once after step 8, and then every year. It shows whether you could start again from nothing.
 
-1. Take another Mac that you trust, with FileVault on, and only these: Sheet 1 and Sheet 2 from **one** of your two buildings, `Second Copy`, `Records` and the last inventory value. Don't look at anything else, as if it were gone.
+1. Take another Mac that you trust, with FileVault on, and only these: Sheet 1 and Sheet 2 from **one** of your two buildings, `Second Copy`, `Records` and the last inventory value. Don't look at anything else, as if it were gone. Only if the drive you back up is case-sensitive, also take a spare drive, [erased and encrypted](#erase-a-drive-and-encrypt-it) as **APFS (Case-sensitive, Encrypted)**.
 2. Make a new account there, only for this. It has a home folder of its own, so nothing that is already on that Mac is changed. Open **System Settings > Users & Groups** and click **Add User**. For **New User** choose **Administrator**, and name it `Rehearsal`. Log out and log in with it. Do the points up to 6 in this account.
 3. Look whether that Mac already has rrbackup, and write down the answer, `yes` or `no`. In Terminal, run:
 
@@ -382,8 +384,8 @@ Do this once after step 8, and then every year. It shows whether you could start
    ```
 
 4. Install rrbackup with the folder on `Second Copy` and the SHA-256 on Sheet 2, as in [step 2](#step-2-install-rrbackup). If it was there already, this replaces only the program.
-5. Do [Verified recovery](RECOVERY.md#verified-recovery). At `Path to restore`, type one small folder. As the drive to restore to, type `THIS MAC`. If the drive you back up is case-sensitive, type `Second Copy` instead. At the last question press Return. **Don't type `ADOPT`,** because the backup stays with your own Mac.
-6. Open the restored files. If anything was missing, unreadable or unclear, correct it now, on both copies of the sheets. If you restored to `Second Copy`, delete the new folder there, whose name starts with `Part-`, and nothing else. Eject both drives. Only if you wrote down `no`, remove the program:
+5. Do [Verified recovery](RECOVERY.md#verified-recovery). At `Path to restore`, type one small folder. As the drive to restore to, type `THIS MAC`. If the drive you back up is case-sensitive, type the name of the spare drive instead. A rehearsal should change nothing on `Second Copy`. At the last question press Return. **Don't type `ADOPT`,** because the backup stays with your own Mac.
+6. Open the restored files. If anything was missing, unreadable or unclear, correct it now, on both copies of the sheets. Eject all drives. Only if you wrote down `no`, remove the program:
 
    ```sh
    sudo rm -rf /Library/RRBackup /etc/paths.d/rrbackup

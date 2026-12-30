@@ -254,14 +254,24 @@ def foreign_drive():
                 seen = terminal.finish()
                 assert terminal.status == status and text in seen, seen
                 return seen
+
+            def by_hand(*words):
+                """The block that BY-HAND.md uses for the same thing."""
+                block, = [body for _, body in docs.blocks((docs.ROOT / "hetzner/BY-HAND.md").read_text()) if "compare_both() {" in body]
+                block = block.replace('one="/Volumes/', f'one="{new.resolve().parent}/')
+                done = subprocess.run(["zsh", "-f"], input=f"{block}{new.name}\n{name}\n", capture_output=True, text=True, env=dict(env, LANG="en_US.UTF-8", PATH="/usr/bin:/bin:/usr/sbin:/sbin"))
+                assert all(re.search(text, done.stdout) for text in words) and not done.stderr, done
             assert "1 companion file(s)" in compare(0, "SAME. All 1 files")
+            by_hand(r"Not compared: \d files", "1 files are the same.\nThe same: yes")
             # A file of one's own can have such a name too.
             for name_of_file in ("note", "._note"):
                 (old / "Trips" / name_of_file).write_text("mine")
             shutil.copy2(old / "Trips/note", new / "Trips/note")
             assert "/Trips/._note" in compare(3, "missing in the copy: ")
+            by_hand(r"Only on the drive: Trips/\._note\n", "2 files are the same, 1 items are missing or different.\nThe same: NO")
             (old / "Trips/._note").unlink()
             compare(0, "SAME. All 2 files")
+            by_hand("2 files are the same.\nThe same: yes")
             # It has macOS's form, but holds more than macOS shows.
             (old / "Trips/._note").write_bytes(companion(more=b"secret"))
             assert "/Trips/._note" in compare(3, "missing in the copy: ")
@@ -330,6 +340,22 @@ def offline_copy():
     print("PASS offline copies on different devices")
 
 
+def tools_by_hand():
+    """The block in BY-HAND.md gets the same two programs from their publishers, or from the folder that the installer has saved."""
+    root = Path(__file__).resolve().parents[1]
+    page = (root / "hetzner/BY-HAND.md").read_text()
+    block, = [body for _, body in docs.blocks(page) if "get_tools() {" in body]
+    for typed in ("", str(root / "offline")):
+        with tempfile.TemporaryDirectory() as home:
+            done = subprocess.run(["zsh", "-f"], input=f"{block}{typed}\n", capture_output=True, text=True, cwd=home, env=dict(HOME=home, PATH="/usr/bin:/bin:/usr/sbin:/sbin", LANG="en_US.UTF-8"))
+            assert done.stdout.endswith("Tools ready: yes\n"), (typed, done)
+            for name, value in b.BUILDS.items():
+                path = Path(home) / "tools" / name
+                assert b.digest(path.read_bytes()) == value and f"{name} " in subprocess.check_output([str(path), "version"], text=True), (typed, name)
+            assert sorted(path.name for path in Path(home).glob("*")) == ["tools"], typed
+    print("PASS restic and rclone by hand")
+
+
 def install_again():
     """Whatever is there, installing again brings back exactly the programs that belong together. Until then nothing uses others."""
     root = Path(__file__).resolve().parents[1]
@@ -377,7 +403,7 @@ def install_again():
 
 
 failed = []
-for test in (installed, own_programs, tags, ordinary_use, drives, answers, foreign_drive, offline_copy, install_again):
+for test in (installed, own_programs, tags, ordinary_use, drives, answers, foreign_drive, offline_copy, tools_by_hand, install_again):
     try:
         test()
     except Exception:

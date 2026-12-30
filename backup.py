@@ -1052,7 +1052,8 @@ class Box:
         """Compare the names, kinds, sizes and dates in this restored folder with the backup's own list. restic has compared the
         contents of the files that it wrote. It says nothing about anything else. Returns how many items the list has, what is
         wrong with which, and every link that leads out of the folder."""
-        root, listed, problems, links = row["paths"][0], set(), {}, []
+        root, listed, problems, links, goals = row["paths"][0], set(), {}, [], {}
+        chosen = ["--no-lock", "--recursive", row["id"], *([root + inside] if inside else [])]
 
         def take(line):
             item = json.loads(line)
@@ -1075,7 +1076,7 @@ class Box:
                 problems[place] = "is another kind of item than in the backup"
             elif item["type"] == "file" and not finders and (info.st_size, info.st_mtime_ns) != (item.get("size", 0), nanoseconds(item["mtime"])):
                 problems[place] = "has another size or date than in the backup"
-        self.restic("ls", "--json", "--no-lock", "--recursive", row["id"], *([root + inside] if inside else []), take=take)
+        self.restic("ls", "--json", *chosen, take=take)
         count, waiting = len(listed), [target]
         listed.update(short("/".join(inside.split("/")[:depth])) for depth in range(2, inside.count("/") + 1))
         while waiting:
@@ -1088,11 +1089,31 @@ class Box:
                     if kind == stat.S_IFDIR:
                         waiting.append(path)
                     elif kind == stat.S_IFLNK:
-                        goal = os.readlink(path)
+                        goal = goals[place] = os.readlink(path)
                         if (os.path.normpath(os.path.join(os.path.dirname(place[1:]), goal)) + "/").startswith(("/", "../")):
                             links.append((place, goal))
             except OSError as error:
                 problems[str(folder)[len(str(target)):] or "/"] = f"can't be read ({error.strerror})"
+        if goals:
+            # Only the other form of restic's list says where a link leads. A name can hold line breaks, and then takes several lines.
+            # If the last character is one, restic doesn't add another.
+            waiting = {}
+            for place, goal in goals.items():
+                text = os.fsencode(f"{root}{place} -> {goal}")
+                waiting.setdefault(text[:-1] if text.endswith(b"\n") else text, []).append(place)
+            seen, longest, lines = dict.fromkeys(waiting, 0), max(text.count(b"\n") for text in waiting) + 1, []
+
+            def take_links(line):
+                lines.append(line.rstrip(b"\n"))
+                del lines[:-longest]
+                for start in range(len(lines)):
+                    text = re.fullmatch(rb"L\S+ +\d+ +\d+ +\d+ \S+ \S+ (.*)", b"\n".join(lines[start:]), re.S)
+                    if text and text[1] in seen:
+                        seen[text[1]] += 1
+            self.restic("ls", "--long", *chosen, take=take_links)
+            for text, places in waiting.items():
+                if seen[text] < len(places):  # Two links can look the same in that list, if a name has an arrow in it.
+                    problems.update({place: "leads somewhere else than in the backup" for place in places if place not in problems})
         return count, problems, links
 
 
@@ -1453,8 +1474,8 @@ def backup():
     if unread:
         raise Stop(f"INCOMPLETE. {record(number, new)} was saved, but not with everything as it is on the drive now.\n"
                    f"The {len(unread):,} item(s) are listed above. See 'Files could not be read' in RECOVERY.md." + older, 3)
-    print(f"\nEverything was stored as it was on the drive at {began:%H:%M}, when rrbackup began its last look at it. What was changed\n"
-          "after that may only be in the next backup.")
+    print(f"\nEvery file and folder that rrbackup found in its last look at the drive was stored as it was then. That look began at {began:%H:%M}.\n"
+          "What was changed after that, or was there only for a moment, may be missing. A change is in the next backup.")
     if doubtful:
         raise Stop(f"BACKED UP, BUT OLDER BACKUPS ARE MISSING OR CHANGED. Write this line in your record:\n  {record(number, new)}{older}", 3)
     print(f"\nBACKUP COMPLETE. Write this line in your record:\n  {record(number, new)}")
@@ -2306,7 +2327,7 @@ def compare_open(one, two, handles, volumes, made):
     report_left_out([path for new in after for path in new.left_out], done)
     print(f"SAME. All {done['files']:,} files ({size(done['bytes'])}) had the same names, contents and tags, and the same modification\n"
           f"dates to within two seconds, at {moment_between:%H:%M}, when rrbackup began its last look at both. It can't notice what changes\n"
-          "after that. Permissions, creation dates, hard links and the dates of folders and links were not compared.")
+          "after that, or what was there only for a moment. Permissions, creation dates, hard links and the dates of folders and links were not compared.")
     if made:
         # From now on its name says that this folder was the same as the whole drive at one moment.
         if not two.name.startswith("Verified-"):

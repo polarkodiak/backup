@@ -353,7 +353,7 @@ ASSURANCES = {
     "were not compared": "refusals.comparing",
     "SAME.": "refusals.comparing",
     "had the same names": "meanwhile.the_same",
-    "Everything was stored as it was on the drive at": "meanwhile.backed_up",
+    "in its last look at the drive was stored as it was then": "meanwhile.backed_up",
     "Everything that this backup holds was restored": "refusals.restoring",
     "It is on another device than your files": "refusals.records",
     "INVENTORY SAVED, BUT NOT COMPARED WITH YOUR DRIVE": "refusals.records",
@@ -478,12 +478,16 @@ CLAIMS = {
     "survives the loss of the drive you back up": "refusals.drives",
     "Restoring one small folder is enough": "refusals.another_mac",
     "restoring one small folder is enough": "refusals.another_mac",
-    "`INCOMPLETE` means that some files could not be read": "scenarios.guide_commands",
-    "nothing was restored": "scenarios.guide_commands",
-    "That line only means that everything in this backup was restored": "scenarios.guide_commands",
+    "`INCOMPLETE` means that some files could not be read": "scenarios.hand_commands",
+    "nothing was restored": "scenarios.hand_commands",
+    "That line only means that what you chose was restored": "scenarios.hand_commands",
     "which is enough for both": OUTSIDE + "HostBrr's offer says so",
     "all data that is online now was intact when it was read": "scenarios.older_records",
     "If it reaches `DATA CHECKED`, all data of your backups was intact": "refusals.checking",
+    "yes` means that everything this block found on the drive is stored in the same way": "scenarios.hand_changes",
+    "yes` means that every file and folder is in both places": "by_hand.compare_both",
+    "proves with a saved value that none is missing or was changed": "matrix.every_record",
+    "By hand, only your paper record shows that": "scenarios.hand_trouble",
 }
 
 

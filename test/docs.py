@@ -23,6 +23,7 @@ DIFFERENT = {
     "RECOVERY.md": {"Replace the drive", "Damaged backup", "If the online backup is gone", "Lock someone out", "Start a new backup",
                     "The online storage is getting full", "No answer", "Login refused", "Other files are in the way",
                     "Server identity", "SSH keys", "Restore without rrbackup", "Get a safe login", "Make a new password without rrbackup"},
+    "BY-HAND.md": {"Step 2. Make the passwords and prepare the drives", "Step 3. Open your backup", "Step 9. Finish, and keep it working"},
 }
 
 
@@ -185,7 +186,7 @@ def blocks(text):
 
 
 # Programs of macOS that the guides use, among others.
-PROGRAMS = {"cmp", "find", "shasum", "jq", "plutil", "diskutil", "ssh-keyscan", "ssh-keygen", "fdesetup", "mktemp", "cut", "od"}
+PROGRAMS = {"cmp", "find", "shasum", "jq", "plutil", "diskutil", "ssh-keyscan", "ssh-keygen", "fdesetup", "mktemp", "cut", "od", "curl", "bunzip2", "unzip", "caffeinate", "date"}
 
 
 def commands_in(page):
@@ -222,7 +223,8 @@ def compare_guides():
 
 def check_page(name, text, pages):
     folder = (ROOT / name).parent
-    assert "@" not in re.sub(r"[\w.]+@[\w.]+", "", text), f"{name} has an unfilled placeholder"
+    # In a command, $@ and ${NAME[@]} are its arguments.
+    assert "@" not in re.sub(r"[\w.]+@[\w.]+|\$@|\$\{\w+\[@\]\}", "", text), f"{name} has an unfilled placeholder"
     for url in re.findall(r"\]\(([^)]+)\)", text):
         if "://" in url:
             assert url.startswith("https://"), url
@@ -241,13 +243,15 @@ def check_page(name, text, pages):
 
 
 def check_provider(folder, provider, pages):
-    guide, recovery = pages[f"{folder}/README.md"], pages[f"{folder}/RECOVERY.md"]
-    assert recovery.count(provider.pin) == 2, f"The recovery page for {provider.name} must show the server identity twice"
+    guide, recovery, hand = (pages[f"{folder}/{name}"] for name in ("README.md", "RECOVERY.md", "BY-HAND.md"))
+    assert recovery.count(provider.pin) == hand.count(provider.pin) == 1, f"Two pages for {provider.name} must show the server identity"
     for other in b.PROVIDERS.values():
-        assert other is provider or other.pin not in recovery, "The recovery page shows the wrong server identity"
+        assert other is provider or other.pin not in recovery + hand, "A page shows the wrong server identity"
         # Only the link to the other guide may name the other provider.
-        assert other is provider or other.name not in recovery + re.sub(r"For \w+, use \[the other guide.*", "", guide)
-    manual, = [body for _, body in blocks(recovery) if "ssh-keyscan" in body]
+        assert other is provider or other.name not in recovery + hand + re.sub(r"For \w+, use \[the other guide.*", "", guide)
+    manual, = [body for _, body in blocks(hand) if "ssh-keyscan" in body]
+    # Without these, a backup by hand isn't of the same kind as one of rrbackup.
+    assert re.findall(r"RESTIC_PACK_SIZE=\S+", hand) == [f"{key}={value}" for key, value in provider.settings.items()], provider.settings
     assert re.search(rf"PORT={provider.port} PLACE={provider.folder}backup$", manual, re.M), "Wrong port or place"
     assert f'SERVER="{provider.host("$LOGIN")}"' in manual.replace("SERVER=ftp", 'SERVER="ftp').replace(".com PORT", '.com" PORT')
     code = (ROOT / "backup.py").read_text()
@@ -271,17 +275,23 @@ def check_builds():
     versions = {name: re.findall(rf"(?m)^{name.upper()}=([0-9.]+)$", text) for name in b.BUILDS}
     for name, value in b.BUILDS.items():
         assert re.findall(rf"(?m)^SUM_{name.upper()}=(\w+)$", text) == [value], f"backup.py and install.sh name another {name}"
-        for page in ROOT.glob("*/RECOVERY.md"):
+        # The page to do it by hand gets the same files from the same places as the installer.
+        link, = re.findall(rf'"(https://[^"]+)"\n', "\n".join(line for line in text.splitlines(True) if "curl" in line and f"/{name}." in line))
+        link = link.replace("$RESTIC", versions["restic"][0]).replace("${RESTIC}", versions["restic"][0]).replace("$RCLONE", versions["rclone"][0])
+        download, = re.findall(rf"(?m)^SUM_{name.upper()}_DOWNLOAD=(\w+)$", text)
+        assert len(list(ROOT.glob("*/BY-HAND.md"))) == len(b.PROVIDERS)
+        for page in ROOT.glob("*/BY-HAND.md"):
             words = page.read_text()
-            assert words.count(value) == 1 and f"{name} {versions[name][0]}" in words, f"{page} names another {name}"
+            assert words.count(value) == words.count(download) == words.count(link) == 1 and f"{name} {versions[name][0]}" in words, f"{page} names another {name}"
 
 
 def check_installer_step(pages):
     """The guide's check accepts only the right value. The guides show none, because it must not come from GitHub."""
     for folder in b.PROVIDERS:
-        for name in ("README.md", "RECOVERY.md"):
+        for name in ("README.md", "RECOVERY.md", "BY-HAND.md"):
             shown = set(re.findall(r"[0-9a-fA-F]{64}", pages[f"{folder}/{name}"]))
-            assert shown == (set(b.BUILDS.values()) if name == "RECOVERY.md" else set()), f"{folder}/{name} shows a SHA-256"
+            downloads = set(re.findall(r"(?m)^SUM_\w+_DOWNLOAD=(\w+)$", (ROOT / "install.sh").read_text()))
+            assert shown == (set(b.BUILDS.values()) | downloads if name == "BY-HAND.md" else set()), f"{folder}/{name} shows a SHA-256"
         commands = [body for _, body in blocks(pages[f"{folder}/README.md"]) if "SHA-256 of the installer" in body]
         # Before the installation in step 2, and for the copy in step 8, which check_folder tries.
         assert len(commands) == 2 and "--check" not in commands[0] and "--check" in commands[1], commands
@@ -338,7 +348,7 @@ DELETIONS = {("README.md", "Rehearse a loss"): ["sudo rm -rf /Library/RRBackup /
 
 def check_deletions(pages):
     for folder in b.PROVIDERS:
-        for name in ("README.md", "RECOVERY.md"):
+        for name in ("README.md", "RECOVERY.md", "BY-HAND.md"):
             for title, lines in sections(pages[f"{folder}/{name}"]).items():
                 text = "\n".join(lines)
                 # Inside the blocks for a restore without rrbackup, it only removes what the same block has just made.
@@ -380,7 +390,7 @@ def main():
     check_sums()
     check_tests()
     pages = {str(path.relative_to(ROOT)): path.read_text() for path in sorted(ROOT.rglob("*.md"))}
-    assert len(pages) == 6, sorted(pages)
+    assert len(pages) == 8, sorted(pages)
     check_folder(pages)
     for name, text in pages.items():
         check_page(name, text, pages)
@@ -392,7 +402,7 @@ def main():
     check_builds()
     check_deletions(pages)
     words = commands_in("\n".join(pages.values()))
-    assert PROGRAMS <= words and not words & {"doesn", "know", "place"}, f"commands and texts were mixed up: {PROGRAMS - words} {sorted(words)}"
+    assert PROGRAMS <= words and not words & {"doesn", "know"}, f"commands and texts were mixed up: {PROGRAMS - words} {sorted(words)}"
     print("PASS documentation: links, commands, messages, SHA-256 values, server identities and both guides")
 
 

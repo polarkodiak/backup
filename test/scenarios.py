@@ -276,6 +276,8 @@ def in_the_way(c):
     (c.source / "link").symlink_to("big.bin")
     (c.source / "Trips/.DS_Store").write_text("how Finder shows it")
     (c.source / "Trips/up").symlink_to("../big.bin")
+    for name, goal in (("two\nlines", "a\nb"), ("end\n", "end\n"), ("a -> b", "c"), ("a", "b -> c"), (" caf\u00e9\t", "\u65e5 "), ("\x1b[31m%s\\\"", "\x1b[2J%d\r")):
+        (c.source / "Trips" / name).symlink_to(goal)
     c.start()
     c.backup()
     places = []
@@ -313,6 +315,14 @@ def in_the_way(c):
     # What is in the way is of another kind. restic puts a folder in the place of a file, but not a file in the place of a folder.
     restore(put("big.bin", lambda path: path.mkdir()), status=1, lacks=never)
     same(c.source, c.restored(restore(lambda place: (place / "Trips").write_text("x"), has="RESTORE COMPLETE")))
+    # A link is replaced as soon as restic has made it. restic itself never looks at a link again.
+    def elsewhere(place):
+        while not (place / "link").is_symlink():
+            time.sleep(.001)
+        (c.work / "other").symlink_to("empty")
+        (c.work / "other").rename(place / "link") if c.work.stat().st_dev == place.stat().st_dev else ((place / "link").unlink(), (place / "link").symlink_to("empty"))
+        (c.work / "other").unlink(missing_ok=True)
+    restore(elsewhere, status=1, has=(unfinished, "/link: leads somewhere else than in the backup"), lacks=never)
     # Finder's own files hurt nobody.
     for path in ("", "/Trips"):
         seen = restore(put("Trips/.DS_Store", lambda path: path.write_text("Finder was here")), path=path, has="FILES RESTORED" if path else "RESTORE COMPLETE", lacks="WARNING")
@@ -1320,25 +1330,45 @@ def damaged_records(c):
     c.run("backup", status=1, has="this Mac reported a problem")
 
 
-def guide_shell(case):
-    """A shell for the commands that RECOVERY.md prints for a restore without rrbackup, and those commands. Only the server and
-    the places are changed."""
-    everything = docs.blocks((Path(__file__).resolve().parents[1] / case.provider.name.lower() / "RECOVERY.md").read_text())
-    clean, = [body for _, body in everything if body.startswith("env -i")]
-    make = [body for _, body in everything if "new_password" in body]
-    manual = [body for language, body in everything if language == "zsh" and "New drive: " not in body and body not in make]
-    assert len(manual) == 4 and len(make) == 1 + case.hetzner
+# The blocks of BY-HAND.md, each with a text that only this one has, in the order of the page.
+HAND = dict(tools="get_tools() {", password="new_password() {", all_passwords="for NAME in", clean="env -i", server="ssh-keyscan", secrets="ask() {", commands="box() {",
+            set_up="set_up() {", choose="choose() {", upload="upload() {", finish="finish() {", check="check_all() {", show="list\n", find="find_files() {",
+            restore="Drive to restore to: ", leave="exit\n", compare="compare_both() {", reconnect="rrbackup reconnect")
+
+
+def hand_blocks(provider):
+    found = [body for _, body in docs.blocks((docs.ROOT / provider.name.lower() / "BY-HAND.md").read_text())]
+    blocks = {name: next(body for body in found if (body == text if text.endswith("\n") else text in body)) for name, text in HAND.items()}
+    assert list(blocks.values()) == found, "BY-HAND.md has other blocks, or another order"
+    return blocks
+
+
+def hand_shell(case):
+    """A shell for the commands of BY-HAND.md, and those commands. Only the server and the places are changed."""
+    blocks = hand_blocks(case.provider)
     # The tests of other computers have other builds of restic and rclone.
     builds = {} if MAC else {value: hashlib.sha256((TOOLS / name).read_bytes()).hexdigest() for name, value in b.BUILDS.items()}
     settings = dict(case.env(), RCLONE_CONFIG_STORAGE_TYPE="local", RESTIC_REPOSITORY="elsewhere", RESTIC_PASSWORD="wrong")
-    zsh = Terminal([shutil.which("zsh"), "-f", "-i"], settings)
+    zsh, before = Terminal([shutil.which("zsh"), "-f", "-i"], settings), {}
 
-    def paste(body, *replies, result, server=case.server):
+    def paste(body, *replies, result, server=case.server, ended=True):
+        """body is the name of a block, or something else to run. A long one is really pasted only once, because Terminal shows every
+        letter of it. After that, the shell reads it from a file."""
+        body = blocks.get(body, body)
         for old, new in (("/Library/RRBackup/tools", TOOLS), (case.provider.host("$LOGIN"), "127.0.0.1"),
                          (f"PORT={case.provider.port}", f"PORT={server.port}"), *builds.items(), ("/Volumes/", str(case.spare.parent) + "/")):
             body = body.replace(old, str(new))
-        return zsh.paste(body, *replies, result=result)
-    paste(clean, result="% ")
+        again = before.setdefault(body, case.work / f"block-{zsh.pid}-{len(before)}")
+        if again.exists():
+            body = f". {again}"
+        elif len(body) > 500:
+            again.write_text(body)
+        seen = zsh.paste(body, *replies, result=result)
+        if ended and result != "% ":
+            zsh.expect("% ")
+        return seen
+    paste.terminal = zsh
+    paste("clean", result="% ")
     if not MAC:
         # What macOS says about a drive. The ID can change while files are restored. ANSWER changes the list of all drives.
         paste('uuid_of() { if [[ -n "$SWAPPED" && -n "$(print -r -- "$1"/Unfinished-*(N))" ]]; then print ${(l:36::0:):-}; else cat "${1:h}/.${1:t}"; fi; }', result="% ")
@@ -1347,13 +1377,275 @@ def guide_shell(case):
               'Locked: false, CryptoMigrationOn: false}\'; done | jq -s "{Containers: [{Volumes: []}, {Volumes: .}]} | ${ANSWER:-.}"; }', result="% ")
         paste('plutil() { local p; [[ $1 != -convert ]] || { cat; return; }; [[ "$6" == - ]] || { sed -n "s/.*\\"$2\\": \\"\\([^\\"]*\\).*/\\1/p" "$6"; return; }; '
               'read -r p; [[ -d "$p" ]] || return 1; case $2 in MountPoint) print -r -- "$p";; Internal) print false;; DeviceIdentifier) print -r -- "part ${p:t}";; '
-              'FilesystemType) print apfs;; FileVault) print $ENCRYPTED;; VolumeUUID) uuid_of "$p";; esac; }', result="% ")
-        paste("ENCRYPTED=true", result="% ")
-    return zsh, paste, manual, make
+              'FilesystemType) print apfs;; FilesystemName) print -r -- "$KIND_OF_DRIVE";; FileVault) print $ENCRYPTED;; VolumeUUID) uuid_of "$p";; esac; }', result="% ")
+        paste("caffeinate() { :; }; ENCRYPTED=true KIND_OF_DRIVE=APFS", result="% ")
+    return zsh, paste, blocks
+
+
+def hand_log_in(case, paste, ssh="nothing"):
+    paste("server", ("Username: " if case.hetzner else "username: ", case.user), ("server identity: ", case.server.pin), result="verified: yes")
+    paste("secrets", *case.secrets(), (f"for SSH keys: {ssh}", None), result="Passwords ready: yes")
+    paste("commands", result="% ")
+
+
+def hand_backup(case, paste, *replies, result="yes", meanwhile=None):
+    """Step 5 of BY-HAND.md. Returns the line for the paper record, and everything that the last block says."""
+    paste("choose", ("Drive to back up: ", case.source.name), *(replies or [("type SAME: ", "SAME")]), result="Drive ready: yes")
+    paste("upload", result="Stored: yes, with the ID ")
+    if meanwhile:
+        meanwhile()
+    seen = paste("finish", ("in your paper record:\r\n  ", None), result=f"Complete: {result}")
+    whole = seen_from(paste, "in your paper record:")
+    return whole.split("\r\n")[1].strip(), whole + seen
+
+
+def seen_from(paste, text):
+    return paste.terminal.seen[paste.terminal.seen.rindex(text):]
+
+
+def hand_cycle(c):
+    """A whole backup with nothing but BY-HAND.md, of a drive that tells capital letters apart. Then rrbackup continues it, and after
+    that the page again. Each accepts what the other has stored, and both number and mark the backups in the same way."""
+    for drive in ("source", "spare"):
+        c.volumes.remove(getattr(c, drive))
+        setattr(c, drive, c.volumes.make(f"Case {drive} {c.work.name[-6:]}", True))
+    names = ("Photo.JPG", "photo.jpg", "IMG [1]*.jpg", "two\nlines.jpg", "back\\slash.jpg", "end .jpg", "$(id)`id`'\".jpg", "-n.jpg", "odd\x1b[31m.jpg")
+    (c.source / "Trips").mkdir()
+    for name in names:
+        (c.source / "Trips" / name).write_text(name)
+    (c.source / "Trips/link").symlink_to("photo.jpg")
+    (c.source / "empty folder").mkdir()
+    (c.source / "Trips/.DS_Store").write_text("Finder")
+    random_file(c.source / "big.bin", 3_000_000)
+    zsh, paste, _ = hand_shell(c)
+    if not MAC:
+        paste("KIND_OF_DRIVE='Case-sensitive APFS'", result="% ")
+    hand_log_in(c, paste)
+    drive = ("Drive to back up: ", c.source.name)
+    # Any other order does nothing.
+    paste("upload", ("First paste the block above.", None), result="Stored: NO")
+    paste("finish", ("First paste the block above.", None), result="Complete: NO")
+    paste("choose", drive, ("The list of backups could not be read", None), result="Drive ready: NO")
+    assert not c.folder.joinpath("backup").exists()
+    for _ in range(2):  # As long as it is empty, the same block can be used again, for example after a dropped connection.
+        paste("set_up", ("Both encryption layers are there", None), result="Backup created: yes")
+    paste("choose", drive, ("type FIRST: ", "first"), result="Drive ready: NO")
+    paste("upload", ("First paste the block above.", None), result="Stored: NO")
+    lines = [hand_backup(c, paste, ("type FIRST: ", "FIRST"))[0]]
+    paste("upload", ("First paste the block above.", None), result="Stored: NO")
+    paste("set_up", ("Something is stored here already.", None), result="Backup created: NO")
+    (c.source / "Trips/new.jpg").write_text("second")
+    lines.append(hand_backup(c, paste)[0])
+    assert [re.sub(r"\d{4}-\d\d-\d\d \d\d:\d\d  ID [0-9a-f]{8}$", "", line) for line in lines] == ["Backup 1  ", "Backup 2  "], lines
+    paste("check", ("for all ten: ", "0"), ("Type a number from 1 to 10.", None), result="Data intact: NO")
+    paste("check", ("for all ten: ", ""), *((f"Part {part} of 10", None) for part in range(1, 11)), result="Data intact: yes")
+    # rrbackup continues.
+    c.run("reconnect", *c.login, ("from now on: ", c.source.name), *c.secrets(), ("to stop: ", "MATCHES"), has=(lines[-1], "RECONNECTED"), lacks="WARNING")
+    c.run("list", *c.secrets(), has=lines, lacks=("WARNING", "NOT CONFIRMED", "INCOMPLETE"))
+    c.run("check", *c.secrets(), has="FULL CHECK COMPLETE")
+    lines.append(c.backup(has="Backup 3 ", lacks=("WARNING", "no record of")).split("in your record:")[1].strip())
+    seen = c.run("restore", *c.secrets(), ("the newest: ", "2"), ALL, ("own disk: ", c.spare.name), has="RESTORE COMPLETE")
+    same(c.source, c.restored(seen))
+    shutil.rmtree(c.restored(seen))
+    # The page continues, and then rrbackup again.
+    before = len(zsh.seen)
+    lines.append(hand_backup(c, paste)[0])
+    assert all(line in zsh.seen[before:] for line in lines) and lines[-1].startswith("Backup 4  "), lines
+    c.backup(("to stop: ", "MINE"), has=("no record of", lines[-1][-8:], "Backup 5 "), lacks="WARNING")
+    paste("show", result="Backup 5  ")
+    if not MAC:
+        assert all("case-sensitive" in row["tags"] for row in c.box().snapshots().values() if row["id"][:8] in {line[-8:] for line in lines[:2] + lines[3:]})
+    # Each file that the page finds comes back by its number.
+    chosen = ("Backup ID: ", lines[-1][-8:])
+    seen = paste("find", chosen, ("Part of the name: ", ".JPG"), result="Found: ")
+    found = dict((json.loads(f'"{text[7:]}"'), number) for number, text in re.findall(r"\n(\d+)  (/Trips/.*?)\r", seen_from(paste, "Part of the name: ")))
+    assert seen.startswith(f"{len(names) + 1}. ") and len(found) == len(names) + 1, (found, seen)
+    where = ("Drive to restore to: ", c.spare.name), ("type RESTORE: ", "RESTORE")
+    for name in names:
+        paste("restore", chosen, ("for everything: ", found[name]), *where, result="Restored and verified: yes")
+        folder, = c.spare.glob("Part-*")
+        assert {str(path.relative_to(folder)) for path in folder.rglob("*")} == {"Trips", f"Trips/{name}"}, name
+        assert (folder / "Trips" / name).read_text() == name
+        shutil.rmtree(folder)
+    for number in ("0", "99", "x", "/Trips", str(len(found) + 1)):
+        paste("restore", chosen, ("for everything: ", number), where[0], ("has no such number: " + number, None), result="Restored and verified: NO")
+    paste("restore", ("Backup ID: ", lines[0][-8:]), ("for everything: ", "1"), where[0], ("has no such number: 1", None), result="Restored and verified: NO")
+    paste("find", chosen, ("Part of the name: ", "empty f"), result="Found: 1. ")
+    paste("restore", chosen, ("for everything: ", "1"), *where, result="Restored and verified: yes")
+    folder, = c.spare.glob("Part-*")
+    assert [path.name for path in folder.iterdir()] == ["empty folder"]
+    shutil.rmtree(folder)
+    # The offline copy, and its comparison. The tests of other computers have no two drives here, but by_hand.py has.
+    paste("restore", chosen, ("for everything: ", ""), *where, result="Restored and verified: yes")
+    folder, = c.spare.glob("Restored-*")
+    same(c.source, folder)
+    both = ("Folder or drive with the copy: ", f"{c.spare.name}/{folder.name}"), ("Drive with the originals: ", c.source.name)
+    if MAC:
+        paste("compare", *both, (f"  {folder.name.replace('Restored-', 'Verified-')}  on {c.spare.name}  ", None), result="The same: yes")
+        assert not folder.exists() and folder.with_name(folder.name.replace("Restored-", "Verified-")).is_dir()
+    else:
+        paste("compare", *both, ("Both are on the same drive.", None), result="The same: NO")
+    # This session has read all lists of folders before, and restic keeps them on the Mac. A restore must not count them as online.
+    b.run([str(TOOLS / "rclone"), "moveto", "secret:restic/data", "secret:away"], c.box().env)
+    c.settle()
+    paste("restore", chosen, ("for everything: ", "1"), *where, result="Restored and verified: NO")
+    assert not list(c.spare.glob("Part-*"))
+    assert not any(password[9:30] in zsh.seen for password in c.pw.values()), "A password is visible"
+    zsh.send(b"exit\nexit\n")
+    zsh.finish()
+
+
+def hand_changes(c):
+    """What changed on the drive after it was read is noticed at the second look of BY-HAND.md, apart from what only macOS changes."""
+    trips, links = c.source / "Trips", c.source / "links"
+    links.mkdir()
+    (c.source / "folder/inside").mkdir(parents=True)
+    (c.source / "folder/inside/file").write_text("x")
+    (links / "one").symlink_to("../big.bin")
+    for place in (trips, links):
+        (place / ".DS_Store").write_text("Finder")
+    zsh, paste, _ = hand_shell(c)
+    hand_log_in(c, paste)
+    paste("set_up", result="Backup created: yes")
+    file, moment = trips / "Day One.txt", 1_600_000_000
+
+    def again(path, text):
+        path.write_text(text)
+        os.utime(path, (moment, moment))
+    again(file, "hello")
+
+    def link(target):
+        (links / "one").unlink()
+        (links / "one").symlink_to(target)
+    first, cases = [("type FIRST: ", "FIRST")], (
+        ("nothing", lambda: None, None),
+        ("Finder's own files", lambda: ((trips / ".DS_Store").write_text("changed"), (c.source / "folder/.DS_Store").write_text("new")), None),
+        ("a folder of macOS", lambda: (c.source / ".TemporaryItems").rmdir() if (c.source / ".TemporaryItems").exists() else (c.source / ".TemporaryItems").mkdir(), None),
+        ("a new file", lambda: (trips / "new").write_text("x"), "/Trips/new"),
+        ("a new file on the top level", lambda: (c.source / "new").write_text("x"), "/new"),
+        ("other contents with the same size and date", lambda: again(file, "HELLO"), "/Trips/Day One.txt"),
+        ("a link leads elsewhere", lambda: link("../new"), "/links"),
+        ("a link next to Finder's own file", lambda: (link("../big.bin"), (links / ".DS_Store").write_text("changed")), "/links"),
+        ("a new link on the top level", lambda: (c.source / "link").symlink_to("new"), "/"),
+        ("a new folder", lambda: (c.source / "folder/new").mkdir(), "/folder/new"),
+        ("a folder was moved", lambda: (c.source / "folder/inside").rename(trips / "inside"), "/Trips/inside/file"),
+        ("a file is gone", lambda: (trips / "inside/file").unlink(), "/Trips/inside"),
+        ("a pipe", lambda: os.mkfifo(trips / "pipe"), "/Trips"),
+        ("a file that can't be read any more", lambda: (trips / "new").chmod(0), "/Trips/new"))
+    for what, change, named in cases:
+        _, seen = hand_backup(c, paste, *first, meanwhile=change, result="NO" if named else "yes")
+        first = []
+        if named:
+            place = re.escape((str(c.source) + named).rstrip("/"))
+            assert re.search(rf"\. The first of \d:\r\n(  .*\r\n)*  {place}\r\n", seen), (what, seen[-1500:])
+        else:
+            assert "The first of" not in seen, (what, seen[-1500:])
+    # A file that can't be read is missing from the backup, and rrbackup says the same about it.
+    line, seen = hand_backup(c, paste, result="NO")
+    assert f"  {trips}/new\r\n" in seen and "The first of 1:" in seen, seen[-1500:]
+    (trips / "new").chmod(0o600)
+    c.run("reconnect", *c.login, ("from now on: ", c.source.name), *c.secrets(), ("to stop: ", "MATCHES"), has="RECONNECTED")
+    listed = [text for text in c.run("list", *c.secrets()).splitlines() if text.startswith("Backup ")]
+    marks = ["complete" if not named else "INCOMPLETE" for _, _, named in cases] + ["INCOMPLETE, 1 unread"]
+    assert len(listed) == len(marks) and all(mark in text for mark, text in zip(marks, listed)) and line in listed[-1], listed
+    hand_backup(c, paste)
+    zsh.send(b"exit\nexit\n")
+    zsh.finish()
+
+
+def hand_trouble(c):
+    """Interruptions, a wrong clock, SSH keys, wrong drives and deleted backups. Each stops BY-HAND.md or is only a delay, and nothing
+    that the person can do there blocks the way."""
+    zsh, paste, _ = hand_shell(c)
+    drive, never = ("Drive to back up: ", c.source.name), "This session can't change the storage."
+    # Someone's key could already be there.
+    keys = c.root / ".ssh"
+    keys.mkdir()
+    (keys / "authorized_keys").write_text("ssh-ed25519 AAAA someone")
+    c.settle()
+    hand_log_in(c, paste, ssh='["authorized_keys"]')
+    paste("set_up", (never, None), result="Backup created: NO")
+    paste("choose", (never, None), result="Drive ready: NO")
+    shutil.rmtree(keys)
+    c.settle()
+    hand_log_in(c, paste)
+    paste("set_up", result="Backup created: yes")
+    # The setup was cut off after restic had stored its key. Anything that is not certainly such a leftover stays where it is.
+    box, whole = c.box(), c.work / "whole"
+    shutil.copytree(c.folder / "backup", whole)
+    for kept, result in (("/config", "NO"), ("/keys/**", "yes")):
+        shutil.rmtree(c.folder / "backup")
+        shutil.copytree(whole, c.folder / "backup")
+        b.run([str(TOOLS / "rclone"), "delete", "secret:restic", "--filter", "- " + kept], box.env)
+        c.settle()
+        left = [path.name for path in (c.folder / "backup").rglob("*") if path.is_file()]
+        paste("set_up", result=f"Backup created: {result}")
+        c.settle()
+        aside = [path.name for path in c.folder.glob(".unfinished-*/**/*") if path.is_file()]
+        assert len(left) == 1 and aside == (left if result == "yes" else []), (kept, left, aside)
+    # Other names, and answers that are not exact.
+    for name in ("", "Not Connected", "..", "*", c.source.name + "/Trips", c.source.name[:-1] + "?", c.pw["Drive"]):
+        paste("choose", ("Drive to back up: ", name), ("That is not the name of an encrypted external drive.", None), result="Drive ready: NO")
+    first = hand_backup(c, paste, ("type FIRST: ", "FIRST"))[0]
+    for reply in ("", "same", "yes", "FIRST"):
+        paste("choose", drive, ("type SAME: ", reply), result="Drive ready: NO")
+        paste("upload", ("First paste the block above.", None), result="Stored: NO")
+    paste("choose", ("Drive to back up: ", c.spare.name), ("In Finder, give this drive the same name.", None), result="Drive ready: NO")
+    # Control-C during the upload. Then the same block goes on.
+    random_file(c.source / "large.bin", 400_000_000)
+    paste("choose", drive, ("type SAME: ", "SAME"), result="Drive ready: yes")
+    paste("upload", result=" GB  ", ended=False)
+    zsh.send(b"\x03")
+    zsh.expect("\x1b[?2004h")
+    paste("echo still-here", result="\nstill-here")
+    paste("finish", ("First paste the block above.", None), result="Complete: NO")
+    paste("upload", result="Stored: yes")
+    # The server doesn't answer for a while.
+    c.server.down()
+    paste("finish", ("The drive could not be looked at again.", None), result="Complete: NO")
+    c.server.up()
+    paste("finish", result="Complete: yes")
+    paste("finish", result="Complete: yes")  # A second time changes nothing.
+    # The window is closed right after the upload. That backup stays without a note, and the next one is complete.
+    paste("choose", drive, ("type SAME: ", "SAME"), result="Drive ready: yes")
+    paste("upload", result="Stored: yes")
+    zsh.send(b"exit\nexit\n")
+    zsh.finish()
+    zsh, paste, _ = hand_shell(c)
+    hand_log_in(c, paste)
+    paste("show", result="NOT CONFIRMED\r\n")
+    line, _ = hand_backup(c, paste)
+    assert line.startswith("Backup 4  "), line
+    # This Mac's clock is behind the last backup.
+    later = b.datetime.datetime.now(b.datetime.timezone.utc) + b.datetime.timedelta(days=400)
+    with patch.object(b, "ROOT", c.work):
+        box.confirm(box.backup(c.source, "drive", date=later)[0]["snapshot_id"], 0)
+    c.settle()
+    behind = ("type SAME: ", "SAME"), ("This Mac's date and time are earlier", None)
+    paste("choose", drive, *behind, ("type RIGHT: ", "right"), result="Drive ready: NO")
+    numbers = [hand_backup(c, paste, *behind, ("type RIGHT: ", "RIGHT"))[0] for _ in range(2)]
+    assert [line[:11] for line in numbers] == ["Backup 6  2", "Backup 7  2"], numbers
+    assert [b.record(number, row) for number, row in b.numbered(box.snapshots()).items()][5:] == numbers
+    # Someone deletes a backup, before this step or during it.
+    snapshots = b.run([str(TOOLS / "rclone"), "lsf", "secret:restic/snapshots"], box.env).decode().split()
+
+    def deleted(line):
+        name, = [name for name in snapshots if name.startswith(line[-8:])]
+        b.run([str(TOOLS / "rclone"), "deletefile", "secret:restic/snapshots/" + name], box.env)
+        c.settle()
+    paste("choose", drive, *behind, ("type RIGHT: ", "RIGHT"), result="Drive ready: yes")
+    paste("upload", result="Stored: yes")
+    deleted(line)
+    paste("finish", ("A backup that was there before is gone.", None), result="Complete: NO")
+    paste("choose", drive, (f"MISSING: the backup with the ID {line[-8:]} is gone", None), result="Drive ready: NO")
+    paste("show", result=f"MISSING: the backup with the ID {line[-8:]} is gone")
+    paste("restore", ("Backup ID: ", first[-8:]), ("for everything: ", ""), ("Drive to restore to: ", c.spare.name), ("type RESTORE: ", "RESTORE"), result="Restored and verified: yes")
+    zsh.send(b"exit\nexit\n")
+    zsh.finish()
 
 
 def safe_login(c):
-    """Someone has got the login, and rrbackup can't be installed. The recovery page's own commands make new passwords that only
+    """Someone has got the login, and rrbackup can't be installed. The commands of BY-HAND.md make new passwords that only
     the right person knows, and restore the files with them. The old passwords are of no use at any point."""
     c.start()
     c.backup()
@@ -1362,12 +1654,14 @@ def safe_login(c):
     snapshot = c.store / "home/.zfs/snapshot/2026-12-24T03-00-00"
     if c.hetzner:
         shutil.copytree(c.folder, snapshot / b.FOLDER)
-    zsh, paste, manual, make = guide_shell(c)
+    zsh, paste, _ = hand_shell(c)
     word = r"[A-Z][a-z]+1(?:-[0-9a-z]{4}){14}"
     fresh = {}
-    for name, body in zip(("Main", "Access") if c.hetzner else ("Access",), make):
+    paste("password", result="% ")
+    for name in ("Main", "Access") if c.hetzner else ("Access",):
         before = len(zsh.seen)
-        paste(body, result="erase it from the screen.")
+        zsh.send(f"new_password {name}\n".encode())
+        zsh.expect("onto both copies of Sheet 2. Then press Return to erase it from the screen.")
         good = re.findall(word, zsh.seen[before:])[-1]
         assert b.understood(name, good) == good != c.pw[name], good
         zsh.send(b"\n")
@@ -1377,7 +1671,7 @@ def safe_login(c):
         zsh.answer("erase it from the screen.", "")
         zsh.answer("from the first copy: ", good)
         zsh.answer("from the other copy: ", good)
-        zsh.expect("Both copies are right.")
+        zsh.expect(f"{name}: both copies are right.")
         zsh.expect("% ")
         for part in re.split(r"\x1b\[\?1049h", zsh.seen[before:])[1:]:  # It is only on the screen that is erased.
             assert good not in part.partition("\x1b[?1049l")[2], "A password stays visible"
@@ -1390,10 +1684,10 @@ def safe_login(c):
     c.others.append(server)
 
     def ready(password, result, *more, ssh="nothing"):
-        paste(manual[0], ("Username: " if c.hetzner else "username: ", user), ("server identity: ", server.pin), result="verified: yes", server=server)
-        steps = [(f"{role} password: ", password), *((f"{name} password: ", c.pw[name]) for name in ("Crypt", "Salt"))]
-        paste(manual[1], *steps, (f"for SSH keys: {ssh}", None), *more, result=result, server=server)
-        zsh.expect("% ")
+        paste("server", ("Username: " if c.hetzner else "username: ", user), ("server identity: ", server.pin), result="verified: yes", server=server)
+        steps = [(f"{role} password: ", password), *((f"{name} password: ", c.pw[name]) for name in ("Crypt", "Salt", "Restic"))]
+        paste("secrets", *steps, (f"for SSH keys: {ssh}", None), *more, result=result, server=server)
+        paste("commands", result="% ")
     whole = [("backup as it is now: ", "")] if c.hetzner else []
     ready(c.pw[role], "Passwords ready: yes", *whole, ssh="can't be read")  # The old one doesn't work any more.
     (c.root if not c.hetzner else c.store).joinpath(".ssh").mkdir()
@@ -1403,15 +1697,17 @@ def safe_login(c):
     ready(fresh[role], "Passwords ready: yes", *whole, ssh='["authorized_keys"]')
 
     def restored():
-        restic, before = ("password for repository: ", c.pw["Restic"]), len(zsh.seen)
-        paste(manual[2], restic, result="  complete\r\n")
-        chosen, = re.findall(r"  ([0-9a-f]{64})  /.*  complete", zsh.seen[before:])
-        paste(manual[3], ("Backup ID: ", chosen), ("Drive to restore to: ", c.spare.name), ("type RESTORE: ", "RESTORE"), restic, result="Restored and verified: yes")
-        zsh.expect("marked: complete")
-        zsh.expect("% ")
+        before = len(zsh.seen)
+        paste("show", result="  complete\r\n")
+        chosen, = re.findall(r"  ID ([0-9a-f]{8})  /.*  complete", zsh.seen[before:])
+        seen = paste("restore", ("Backup ID: ", chosen), ("for everything: ", ""), ("Drive to restore to: ", c.spare.name), ("type RESTORE: ", "RESTORE"), result="Restored and verified: ")
+        assert seen.startswith("yes\r\n") and "marked: complete" in seen, seen
         found, = c.spare.glob("Restored-*")
         same(c.source, found)
         shutil.rmtree(found)
+        if c.hetzner:  # The main login can't store anything, because it is the one that could damage the most.
+            paste("set_up", ("This session can't change the storage.", None), result="Backup created: NO")
+            paste("choose", ("This session can't change the storage.", None), result="Drive ready: NO")
     restored()
     if c.hetzner:  # Now everything but the snapshot is gone.
         shutil.rmtree(c.folder / "backup")
@@ -1424,8 +1720,8 @@ def safe_login(c):
     zsh.finish()
 
 
-def guide_commands(c):
-    """Run the commands that RECOVERY.md prints for a restore without rrbackup, changing only the server and places."""
+def hand_commands(c):
+    """The steps of BY-HAND.md that open and restore a backup of rrbackup, with every mistake that a person can make there."""
     (c.source / "Trips/.DS_Store").write_text("how Finder shows it")
     c.start()
     c.backup()
@@ -1441,57 +1737,57 @@ def guide_commands(c):
     c.settle()
     records = c.records
     c.forget_mac()
-    zsh, paste, manual, _ = guide_shell(c)
+    zsh, paste, blocks = hand_shell(c)
     # The server is not the one the page expects. Then none of the later blocks does anything.
     new, name = "server identity: ", "Username: " if c.hetzner else "username: "
-    paste(manual[0], (name, c.user), (new, ""), result="verified: NO, stop here")
+    paste("server", (name, c.user), (new, ""), result="verified: NO, stop here")
     before = len(zsh.seen)
-    paste(manual[1], result="% ")
-    paste(manual[2], result="% ")
-    paste(manual[3], ("Backup ID: ", "x"), ("Drive to restore to: ", c.spare.name),
-          result="The server's identity or a password is not verified")
-    zsh.expect("Restored and verified: NO")
+    paste("secrets", result="Passwords ready: NO, stop here")
+    paste("commands", result="% ")
+    for block, *said in (("set_up", "This session can't change the storage.", "Backup created: NO"), ("choose", "This session can't change the storage.", "Drive ready: NO"),
+                         ("upload", "First paste the block above.", "Stored: NO"), ("finish", "First paste the block above.", "Complete: NO"),
+                         ("show", "The server's identity or a password is not verified"), ("find", "First run: list")):
+        paste(block, *((text, None) for text in said[:-1]), result=said[-1])
+    paste("check", ("for all ten: ", ""), ("a password is not verified", None), result="Data intact: NO")
+    paste("restore", ("Backup ID: ", "x"), ("for everything: ", ""), ("Drive to restore to: ", c.spare.name),
+          ("The server's identity or a password is not verified", None), result="Restored and verified: NO")
     paste("echo still-here", result="\nstill-here")
-    assert not any(f"{word} password: " in zsh.seen[before:] for word in b.NAMES) and "for repository" not in zsh.seen[before:]
+    assert not any(f"{word} password: " in zsh.seen[before:] for word in b.NAMES)
     assert not list(c.spare.glob("*-*"))
     # Other versions of restic or rclone are used only if the person has checked them.
     for value in b.BUILDS.values():
         for reply, result in (("", "Nothing was sent."), ("yes", "Nothing was sent."), ("checked", "Nothing was sent."), ("CHECKED", "verified: yes")):
-            paste(manual[0].replace(value, "0" * 64), (name, c.user), (new, c.server.pin), ("type CHECKED: ", reply), result=result)
-            zsh.expect("% ")
+            paste(blocks["server"].replace(value, "0" * 64), (name, c.user), (new, c.server.pin), ("type CHECKED: ", reply), result=result)
     # The provider has changed its key. Only the exact new value is accepted.
     for wrong in ("yes", "SHA256:", c.provider.pin, c.server.pin[:-1]):
-        paste(manual[0], (name, c.user), (new, wrong), result="verified: NO, stop here")
-    paste(manual[0], (name, c.user), (new, c.server.pin), result="verified: yes")
-    paste(manual[0].replace(c.provider.pin, c.server.pin), (name, c.user), (new, ""), result="verified: yes")
+        paste("server", (name, c.user), (new, wrong), result="verified: NO, stop here")
+    paste("server", (name, c.user), (new, c.server.pin), result="verified: yes")
+    paste(blocks["server"].replace(c.provider.pin, c.server.pin), (name, c.user), (new, ""), result="verified: yes")
     # Every other password, and every form that isn't exact, is refused at each prompt before anything is sent.
     steps, before = [], len(zsh.seen)
-    for wanted in ("Access", "Crypt", "Salt"):
+    for wanted in ("Access", "Crypt", "Salt", "Restic"):
         good = c.pw[wanted]
         wrong = [password for name, password in c.pw.items() if name != wanted]
         wrong += [good.lower(), good[:-1], good + "0", good.replace("-", ""), good.replace("-", " "), good.partition("-")[2], "", "x" * 100, "$(id)",
-                  good[:9] + ("2" if good[9] != "2" else "3") + good[10:], good.replace(wanted, "Restic"), good[:-4] + good[-4:].upper() + "I"]
+                  good[:9] + ("2" if good[9] != "2" else "3") + good[10:], good.replace(wanted, "Copy"), good[:-4] + good[-4:].upper() + "I"]
         for typed in wrong:
             steps += [(f"{wanted} password: ", typed), (f"That is not the {wanted} password", None)]
         steps.append((f"{wanted} password: ", good))
-    paste(manual[1], *steps, result="Passwords ready: yes")
-    zsh.expect("% ")
+    paste("secrets", *steps, result="Passwords ready: yes")
+    paste("commands", result="% ")
     assert not any(password[9:30] in zsh.seen[before:] for password in c.pw.values()), "A password is visible"
-    restic = ("password for repository: ", c.pw["Restic"])
     before = len(zsh.seen)
-    paste(manual[2], restic, result=f"{when}  {chosen}  {c.source}  complete")
-    zsh.expect("% ")
+    paste("show", result=f"Backup 1  {when}  ID {chosen[:8]}  {c.source}  complete")
     listed = zsh.seen[before:]
-    for row, kind in ((others[0], "INCOMPLETE"), (others[1], "NOT CONFIRMED"), (others[2], "NOT CONFIRMED"), (capital, "complete")):
-        assert f"{row}  {c.source}  {kind}\r\n" in listed, listed[-3000:]
+    for number, (row, kind) in enumerate(((others[0], "INCOMPLETE, 2 unread"), (others[1], "NOT CONFIRMED"), (others[2], "NOT CONFIRMED"), (capital, "complete")), 2):
+        assert re.search(rf"Backup {number}  \S+ \S+  ID {row[:8]}  {re.escape(str(c.source))}  {kind}\r\n", listed), listed[-3000:]
     assert listed.count(str(c.source)) == 5 and "rrbackup-test" not in listed, listed[-3000:]
-    what, sure = (("Backup ID: ", chosen[:8]),), "type RESTORE: "
+    what, sure = (("Backup ID: ", chosen[:8]), ("for everything: ", "")), "type RESTORE: "
     if not MAC:
         paste("ENCRYPTED=false", result="% ")
 
     def nothing(name, *replies, says, sid=chosen):
-        paste(manual[3], ("Backup ID: ", sid), ("Drive to restore to: ", name), *replies, result=says)
-        zsh.expect("verified: NO")
+        paste("restore", ("Backup ID: ", sid), ("for everything: ", ""), ("Drive to restore to: ", name), *replies, (says, None), result="verified: NO")
         paste("echo nothing-asked", result="\nnothing-asked")
         assert not [path for drive in (c.source, c.spare, plain) for path in drive.glob("*-*") if path.name[0] in "RU"]
     # Nothing is restored to a drive that isn't there or isn't encrypted.
@@ -1521,8 +1817,7 @@ def guide_commands(c):
     if not MAC:
         # Another drive takes the place of the chosen one while files are restored.
         paste("SWAPPED=yes", result="% ")
-        paste(manual[3], *what, ("Drive to restore to: ", c.spare.name), (sure, "RESTORE"), restic, result="Reading the restored files again.")
-        zsh.expect("Restored and verified: NO")
+        paste("restore", *what, ("Drive to restore to: ", c.spare.name), (sure, "RESTORE"), ("Reading the restored files again.", None), result="Restored and verified: NO")
         paste("SWAPPED=", result="% ")
         other, = c.spare.glob("*-*")
         assert other.name.startswith("Unfinished-")
@@ -1532,17 +1827,18 @@ def guide_commands(c):
     nothing(c.spare.name, (sure, "RESTORE"), sid=capital, says="This backup needs a case-sensitive drive")
     if not MAC:
         paste("unfunction touch rm", result="% ")
-    # Something else gets into the new folder while restic still waits for its password.
+    # Something else gets into the new folder before restic writes there.
+    paste('functions[real_box]=$functions[box]; box() { [[ "$1" != restore ]] || { print -r -- "Folder is there" > /dev/tty; read -r < /dev/tty; }; real_box "$@"; }', result="% ")
+
     def occupied(act, result, *more):
         for old in c.spare.glob("*-*"):
             shutil.rmtree(old) if old.is_dir() and not old.is_symlink() else old.unlink()
-        paste(manual[3], *what, ("Drive to restore to: ", c.spare.name), (sure, "RESTORE"), result=restic[0])
+        paste("restore", *what, ("Drive to restore to: ", c.spare.name), (sure, "RESTORE"), result="Folder is there", ended=False)
         place, = c.spare.glob("Unfinished-*")
         act(place)
-        zsh.send(restic[1].encode() + b"\n")
-        for text in (*more, "Restored and verified: " + result):
+        zsh.send(b"\n")
+        for text in (*more, "Restored and verified: " + result, "% "):
             zsh.expect(text)
-        zsh.expect("% ")
         return place
     left_out = "Left out, because something else was in its place: "
     for name, make in (("big.bin", lambda path: path.write_text("mine")), ("Trips/Day One.txt", lambda path: (path.parent.mkdir(), path.symlink_to("x")))):
@@ -1555,14 +1851,12 @@ def guide_commands(c):
     for old in c.spare.glob("*-*"):
         shutil.rmtree(old) if old.is_dir() and not old.is_symlink() else old.unlink()
     # Each of these is restored without errors. Only the mark says whether anything was missing from the start.
-    for sid, mark in ((others[0], "INCOMPLETE"), (others[1], "NOT CONFIRMED"), (chosen, "complete")):
+    paste("functions[box]=$functions[real_box]", result="% ")
+    for sid, mark in ((others[0], "INCOMPLETE, 2 unread"), (others[1], "NOT CONFIRMED"), (chosen, "complete")):
         for old in c.spare.glob("*-*"):
             shutil.rmtree(old)
-        paste(manual[3], ("Backup ID: ", sid[:12]), ("Drive to restore to: ", c.spare.name), (sure, "RESTORE"), restic, result="Reading the restored files again.")
-        zsh.expect("Restored and verified: yes")
-        zsh.expect("Your files are in ")
-        zsh.expect(f"\nThis backup is marked: {mark}\r\n")
-        zsh.expect("% ")
+        paste("restore", ("Backup ID: ", sid[:12]), ("for everything: ", ""), ("Drive to restore to: ", c.spare.name), (sure, "RESTORE"), ("Restored and verified: yes", None),
+              ("Your files are in ", None), result=f"\nThis backup is marked: {mark}\r\n")
     paste("exit", result="% ")
     paste("echo left:$RCLONE_CONFIG_SECRET_TYPE:", result="left::")
     zsh.send(b"exit\n")
@@ -1778,7 +2072,7 @@ class MacVolumes:
 SCENARIOS = (stored_files, interrupted, setup_interrupted, comparing, changed_inventory, inventory_recovery, unread, second_mac,
              sample_interrupted, interrupted_check, routine, changing, ssh_keys, new_mac, wrong_passwords, attacked, finding,
              damaged, old_records, restore_choices, in_the_way, capitals, lost_mac, drive_replaced, damaged_records,
-             typed_from_paper, wrong_answers, protected, guide_commands, few_connections, occupied, earlier_version,
+             typed_from_paper, wrong_answers, protected, hand_commands, hand_cycle, hand_changes, hand_trouble, few_connections, occupied, earlier_version,
              cut_off, rewritten, rehearsal, own_names, safe_login, dates, forgotten_evidence, older_records, everything_lost)
 ONLY = {stored_files: HETZNER, few_connections: HOSTBRR, earlier_version: HETZNER, rehearsal: HETZNER}
 

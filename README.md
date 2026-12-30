@@ -8,6 +8,7 @@ It works with two providers. **Choose one and follow only its guide.** Each guid
 | --- | --- | --- |
 | **Set up and use it** | **[Guide for Hetzner](hetzner/README.md)** | **[Guide for HostBrr](hostbrr/README.md)** |
 | **Get files back, or solve a problem** | [Recovery for Hetzner](hetzner/RECOVERY.md) | [Recovery for HostBrr](hostbrr/RECOVERY.md) |
+| **Back up and restore by hand,** command by command, without rrbackup | [By hand at Hetzner](hetzner/BY-HAND.md) | [By hand at HostBrr](hostbrr/BY-HAND.md) |
 | Product | [Storage Box](https://www.hetzner.com/storage/storage-box/) | [Storagebox](https://hostbrr.com/storageboxes.html) |
 | Where the data is | Germany or Finland | Utah, United States |
 | Largest size | 20 TB | 16 TB |
@@ -23,7 +24,7 @@ If you are not sure, choose Hetzner. Its snapshots protect the online backup eve
 
 | File | What it is |
 | --- | --- |
-| [`hetzner`](hetzner) and [`hostbrr`](hostbrr) | The guide and the recovery page for each provider |
+| [`hetzner`](hetzner) and [`hostbrr`](hostbrr) | The guide, the recovery page and the commands to do everything by hand, for each provider |
 | [`SECURITY.md`](SECURITY.md) | The design, its limits, who can do what, and what was tested |
 | [`backup.py`](backup.py) | The program, the same one for both providers |
 | [`install.sh`](install.sh) | The installer. It accepts only files with a known SHA-256 |
