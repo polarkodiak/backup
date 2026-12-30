@@ -23,7 +23,7 @@ DIFFERENT = {
     "RECOVERY.md": {"Replace the drive", "Damaged backup", "If the online backup is gone", "Lock someone out", "Start a new backup",
                     "The online storage is getting full", "No answer", "Login refused", "Other files are in the way",
                     "Server identity", "SSH keys", "Restore without rrbackup", "Get a safe login", "Make a new password without rrbackup"},
-    "BY-HAND.md": {"Step 2. Make the passwords and prepare the drives", "Step 3. Open your backup", "Step 9. Finish, and keep it working"},
+    "BY-HAND.md": {"Step 2. Make the passwords and prepare the drives", "Step 3. Open your backup", "Step 9. Finish, and keep it working", "In place of a command"},
 }
 
 
@@ -249,6 +249,9 @@ def check_provider(folder, provider, pages):
         assert other is provider or other.pin not in recovery + hand, "A page shows the wrong server identity"
         # Only the link to the other guide may name the other provider.
         assert other is provider or other.name not in recovery + hand + re.sub(r"For \w+, use \[the other guide.*", "", guide)
+    # Whoever works by hand finds there what to do in place of each command on the other pages.
+    named = re.findall(r"`rrbackup ([a-z]+)`", " ".join(re.findall(r"(?m)^\| (`rrbackup .*?) \|", hand.partition("### In place of a command\n")[2])))
+    assert sorted(named) == sorted(set(b.COMMANDS) - (set() if folder == "hetzner" else {"rescue"})), named
     manual, = [body for _, body in blocks(hand) if "ssh-keyscan" in body]
     # Without these, a backup by hand isn't of the same kind as one of rrbackup.
     assert re.findall(r"RESTIC_PACK_SIZE=\S+", hand) == [f"{key}={value}" for key, value in provider.settings.items()], provider.settings

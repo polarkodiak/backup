@@ -979,7 +979,7 @@ MEANINGS = [
     (r"^RUN (get_tools|new_password|box|set_up|choose|upload|finish|check_all|find_files|compare_both)\(\) \{|^RUN read -r \"SID", None, "see"),
     (r"^So you can \[change between the two\]|^By hand, \[you do those checks\]|^\[Step 3\]\(README\.md.* has a table|^Do \[step [145]\]\(README", None, "see"),
     (r"^If it tells you to move to a new drive, compare the two with the block|^If your own drive was already .* as in point 6 of|^Do points 9 and 10 of \[step 8\]|^Then eject and unplug `Second Copy`", None, "see"),
-    (r"^Then rehearse the worst case|^Restore it to a spare drive, \[erased|^\| Every year \| Rehearse a loss\. On another|^Use an additional drive, \[erased|^If anything looks wrong, delete nothing", None, "see"),
+    (r"^Then rehearse the worst case|^Restore it to a spare drive, \[erased|^\| Every year \| Rehearse a loss\. On another|^Use an additional drive, \[erased|^If anything looks wrong, delete nothing|^For its commands, see|^\| `rrbackup keys` \|", None, "see"),
     (r"^See \[(Server identity|SSH keys|Files could not be read)\]|^Only if \[Get a safe login\]|^\[Erase an empty drive\].*Case-sensitive|^After a restart, begin with step 3", None, "see"),
     (r"^`Complete: yes` means|^If far more are changed than you changed|^\*\*If they are different, stop\*\* and|^If you won't do another step now, type `exit`|^If the same part fails again, see", None, "see"),
     (r"^Compare with your paper record: a line|^(Eject|Unplug) `Second Copy`( and keep it|, connect it again)|^For any other file, keep everything|^Then close the Terminal window and eject", None, "see"),

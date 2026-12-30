@@ -593,7 +593,7 @@ Then keep it working. Enter this as repeating events in the Calendar app now, wi
 | Every three months | Renew the offline copy: do steps 3, 5, 6, 7 and 8. Then open several files of every kind on the drive you back up. |
 | Every year | Rehearse a loss. On another Mac that you trust, use only Sheet 1 and Sheet 2 from **one** of your two buildings, and `Second Copy`. Do steps 1, 3 and 7 there for one small folder, and restore it to a spare drive, [erased and encrypted](README.md#erase-a-drive-and-encrypt-it) in the same format as your drive. If anything is missing or unreadable, correct it on both copies of the sheets. |
 
-Never delete an older folder on `Second Copy` to make space for a new one. Use an additional drive, [erased and encrypted](README.md#erase-a-drive-and-encrypt-it) with the **Copy** password. If anything looks wrong, delete nothing and go to [RECOVERY.md](RECOVERY.md).
+Never delete an older folder on `Second Copy` to make space for a new one. Use an additional drive, [erased and encrypted](README.md#erase-a-drive-and-encrypt-it) with the **Copy** password. If anything looks wrong, delete nothing and go to [RECOVERY.md](RECOVERY.md). For its commands, see [In place of a command](#in-place-of-a-command).
 
 ## Change between this page and rrbackup
 
@@ -606,6 +606,24 @@ Never run both at the same time, and use only one Mac at a time.
   ```sh
   rrbackup reconnect
   ```
+
+### In place of a command
+
+The other pages use the commands of rrbackup. By hand, do this in their place:
+
+| On the other pages | By hand |
+| --- | --- |
+| `rrbackup passwords` | Paste the first block of step 2 into a new Terminal window. Then run it for each password that you need, for example `new_password Access`. |
+| `rrbackup start` | Steps 3 and 4 |
+| `rrbackup backup` | Steps 3 and 5 |
+| `rrbackup list` | Step 3, then `list` |
+| `rrbackup find` and `rrbackup restore` | Steps 3 and 7 |
+| `rrbackup check` | Steps 3 and 6 |
+| `rrbackup compare` | The block in step 8 |
+| `rrbackup rescue` | Step 3 with the main username, **Main** and the name of a snapshot, then step 7 |
+| `rrbackup keys` | Step 3, once with the sub-account and once with the main username. Its line `In the folder for SSH keys` shows what is in the folder of that login. Other folders are not looked at, and only rrbackup can turn keys off. By hand, ask Hetzner to remove them. |
+| `rrbackup records` and `rrbackup recover` | By hand there is no saved inventory. Compare the list of backups with your paper record, then do step 7. |
+| `rrbackup reconnect` | Nothing. This page works on any Mac. |
 
 ## What you have to check yourself
 
