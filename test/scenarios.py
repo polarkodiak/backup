@@ -1365,7 +1365,10 @@ def hand_shell(case):
             again.write_text(body)
         seen = zsh.paste(body, *replies, result=result)
         if ended and result != "% ":
-            zsh.expect("% ")
+            # What follows the result can come later. It is all there when the shell waits for the next block.
+            begin = zsh.at
+            zsh.expect("\x1b[?2004h")
+            seen = zsh.seen[begin:]
         return seen
     paste.terminal = zsh
     paste("clean", result="% ")
